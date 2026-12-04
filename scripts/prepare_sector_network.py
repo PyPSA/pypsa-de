@@ -2,19 +2,29 @@
 #
 # SPDX-License-Identifier: MIT
 """
-Adds all sector-coupling components to the network, including demand and supply
-technologies for the buildings, transport and industry sectors.
+Add the sector-coupling components to the network: demand and supply technologies for buildings, transport, industry, agriculture, shipping and aviation, plus the carrier infrastructure connecting them.
 
-.. note::
+Starting from the electricity network, the script adds carrier buses, CO2
+tracking and conventional generation, then the sectors enabled in the
+configuration: land transport, heating, biomass, ammonia, methanol, industry,
+shipping, aviation, waste heat and agriculture. Optional infrastructure follows:
+hydrogen and gas networks, direct air capture, a CO2 network, Allam cycle gas
+turbines, electricity and gas distribution grids, enhanced geothermal and
+energy imports. Demands come from the population-weighted energy and heat
+totals and the industrial demand per node; technology costs come from the cost
+assumptions of the planning horizon.
 
-    This script's functionality has been integrated into :mod:`compose_network`
-    in the streamlined workflow. This script is maintained for backwards compatibility.
+!!! note "Called from compose_network"
+    This module has no Snakemake rule of its own. Its `main` function is
+    called by [compose_network][].
 """
 
 import logging
+from collections.abc import Sequence
 from itertools import product
 from types import SimpleNamespace
 
+import geopandas as gpd
 import networkx as nx
 import numpy as np
 import pandas as pd
@@ -28,22 +38,15 @@ from scripts._helpers import (
     get,
     get_temporal_resolution,
 )
-from scripts.add_electricity import (
-    attach_storageunits,
-    attach_stores,
-    calculate_annuity,
-    flatten,
-)
-from scripts.build_co2_totals import build_co2_totals, build_eea_co2, build_eurostat_co2
+from scripts.add_electricity import flatten
 from scripts.build_transport_demand import transport_degree_factor
 from scripts.definitions.heat_sector import HeatSector
 from scripts.definitions.heat_system import HeatSystem
 
-spatial = SimpleNamespace()
 logger = logging.getLogger(__name__)
 
 
-def define_spatial(nodes, options):
+def define_spatial(nodes: pd.Index, options: dict) -> SimpleNamespace:
     """
     Namespace for spatial.
 
@@ -52,33 +55,40 @@ def define_spatial(nodes, options):
     nodes : list-like
     """
 
-    spatial.nodes = nodes
+    spatial = SimpleNamespace(nodes=nodes)
 
     # biomass
 
     spatial.biomass = SimpleNamespace()
-    spatial.msw = SimpleNamespace()
 
-    if options.get("biomass_spatial", options["biomass_transport"]):
+    if options["biomass_spatial"]:
         spatial.biomass.nodes = nodes + " solid biomass"
         spatial.biomass.nodes_unsustainable = nodes + " unsustainable solid biomass"
         spatial.biomass.bioliquids = nodes + " unsustainable bioliquids"
         spatial.biomass.locations = nodes
-        spatial.msw.nodes = nodes + " municipal solid waste"
-        spatial.msw.locations = nodes
     else:
         spatial.biomass.nodes = ["EU solid biomass"]
         spatial.biomass.nodes_unsustainable = ["EU unsustainable solid biomass"]
         spatial.biomass.bioliquids = ["EU unsustainable bioliquids"]
         spatial.biomass.locations = ["EU"]
-        spatial.msw.nodes = ["EU municipal solid waste"]
-        spatial.msw.locations = ["EU"]
     spatial.biomass.industry = nodes + " solid biomass for industry"
     spatial.biomass.industry_cc = nodes + " solid biomass for industry CC"
     spatial.biomass.industry.locations = nodes
 
     spatial.biomass.df = pd.DataFrame(vars(spatial.biomass), index=nodes)
-    spatial.msw.df = pd.DataFrame(vars(spatial.msw), index=nodes)
+
+    # waste
+
+    spatial.waste = SimpleNamespace()
+
+    if options["waste_spatial"]:
+        spatial.waste.nodes = nodes + " non-sequestered HVC"
+        spatial.waste.msw = nodes + " municipal solid waste"
+        spatial.waste.locations = nodes
+    else:
+        spatial.waste.nodes = ["EU non-sequestered HVC"]
+        spatial.waste.msw = ["EU municipal solid waste"]
+        spatial.waste.locations = ["EU"]
 
     # co2
 
@@ -190,7 +200,6 @@ def define_spatial(nodes, options):
     if options["regional_oil_demand"]:
         spatial.oil.demand_locations = nodes
         spatial.oil.naphtha = nodes + " naphtha for industry"
-        spatial.oil.non_sequestered_hvc = nodes + " non-sequestered HVC"
         spatial.oil.kerosene = nodes + " kerosene for aviation"
         spatial.oil.shipping = nodes + " shipping oil"
         spatial.oil.agriculture_machinery = nodes + " agriculture machinery oil"
@@ -198,7 +207,6 @@ def define_spatial(nodes, options):
     else:
         spatial.oil.demand_locations = ["EU"]
         spatial.oil.naphtha = ["EU naphtha for industry"]
-        spatial.oil.non_sequestered_hvc = ["EU non-sequestered HVC"]
         spatial.oil.kerosene = ["EU kerosene for aviation"]
         spatial.oil.shipping = ["EU shipping oil"]
         spatial.oil.agriculture_machinery = ["EU agriculture machinery oil"]
@@ -231,10 +239,33 @@ def define_spatial(nodes, options):
     spatial.geothermal_heat.nodes = ["EU enhanced geothermal systems"]
     spatial.geothermal_heat.locations = ["EU"]
 
+    # industry
+    spatial.hbi = SimpleNamespace()
+    if options["hbi_relocation"]:
+        spatial.hbi.nodes = ["EU hbi"]
+        spatial.hbi.location = ["EU"]
+    else:
+        spatial.hbi.nodes = nodes + " hbi"
+        spatial.hbi.location = nodes
+
+    spatial.steel = SimpleNamespace()
+    spatial.steel.nodes = nodes + " steel"
+    spatial.steel.location = nodes
+
+    spatial.cement = SimpleNamespace()
+    spatial.cement.nodes = nodes + " cement"
+    spatial.cement.heat = nodes + " cement heat"
+    spatial.cement.location = nodes
+
     return spatial
 
 
-def determine_emission_sectors(options):
+def determine_emission_sectors(options: dict, international_bunkers: bool) -> list[str]:
+    """
+    List the inventory sectors that the model covers.
+
+    International aviation and navigation count only if `international_bunkers` is set.
+    """
     sectors = ["electricity"]
     if options["transport"]:
         sectors += ["rail non-elec", "road non-elec"]
@@ -245,10 +276,10 @@ def determine_emission_sectors(options):
             "industrial non-elec",
             "industrial processes",
             "domestic aviation",
-            "international aviation",
             "domestic navigation",
-            "international navigation",
         ]
+        if international_bunkers:
+            sectors += ["international aviation", "international navigation"]
     if options["agriculture"]:
         sectors += ["agriculture"]
 
@@ -256,28 +287,20 @@ def determine_emission_sectors(options):
 
 
 def co2_emissions_year(
-    countries, input_eurostat, options, emissions_scope, input_co2, year
-):
+    countries: list[str],
+    co2_totals: str,
+    options: dict,
+    international_bunkers: bool,
+    year: int,
+) -> float:
     """
-    Calculate CO2 emissions in one specific year (e.g. 1990 or 2018).
+    Calculate CO2 emissions in Gt of the modelled sectors in one specific year (e.g. 1990).
     """
-    eea_co2 = build_eea_co2(input_co2, year, emissions_scope)
-
-    eurostat = pd.read_csv(input_eurostat)
-
-    # this only affects the estimation of CO2 emissions for BA, RS, AL, ME, MK, XK
-    eurostat_co2 = build_eurostat_co2(eurostat, year)
-
-    co2_totals = build_co2_totals(countries, eea_co2, eurostat_co2)
-
-    sectors = determine_emission_sectors(options)
-
-    co2_emissions = co2_totals.loc[countries, sectors].sum().sum()
+    co2 = pd.read_csv(co2_totals, index_col=[0, 1])
+    sectors = determine_emission_sectors(options, international_bunkers)
 
     # convert MtCO2 to GtCO2
-    co2_emissions *= 0.001
-
-    return co2_emissions
+    return co2.loc[(countries, year), sectors].sum().sum() / 1e3
 
 
 def haversine(p, n):
@@ -287,8 +310,13 @@ def haversine(p, n):
 
 
 def create_network_topology(
-    n, prefix, carriers=["DC"], connector=" -> ", bidirectional=True
-):
+    n: pypsa.Network,
+    prefix: str,
+    carriers: Sequence[str] = ("DC",),
+    connector: str = " -> ",
+    bidirectional: bool = True,
+    include_lines: bool = True,
+) -> pd.DataFrame:
     """
     Create a network topology from transmission lines and link carrier
     selection.
@@ -302,6 +330,8 @@ def create_network_topology(
     bidirectional : bool, default True
         True: one link for each connection
         False: one link for each connection and direction (back and forth)
+    include_lines : bool, default True
+        Include the AC lines in addition to the links of the selected carriers.
 
     Returns
     -------
@@ -312,14 +342,9 @@ def create_network_topology(
     lk_attrs = ["bus0", "bus1", "length", "underwater_fraction"]
     lk_attrs = n.links.columns.intersection(lk_attrs)
 
+    lines = n.lines[ln_attrs] if include_lines else None
     candidates = pd.concat(
-        [
-            n.lines[ln_attrs],
-            n.links.loc[
-                (n.links.carrier.isin(carriers)) & (n.links.underwater_fraction > 0.1),
-                lk_attrs,
-            ],
-        ]
+        [lines, n.links.loc[n.links.carrier.isin(carriers), lk_attrs]]
     ).fillna(0)
 
     # base network topology purely on location not carrier
@@ -332,7 +357,7 @@ def create_network_topology(
     candidates_n = candidates[~positive_order].rename(columns=swap_buses)
     candidates = pd.concat([candidates_p, candidates_n])
 
-    def make_index(c):
+    def make_index(c: pd.Series) -> str:
         return prefix + c.bus0 + connector + c.bus1
 
     topo = candidates.groupby(["bus0", "bus1"], as_index=False).mean()
@@ -347,97 +372,34 @@ def create_network_topology(
     return topo
 
 
-def update_wind_solar_costs(
-    n: pypsa.Network,
-    costs: pd.DataFrame,
-    profiles: dict[str, str],
-    landfall_lengths: dict = None,
-    line_length_factor: int | float = 1,
-) -> None:
+def read_transport_corridors(
+    fn: str, length_factor: float, carriers: list[str]
+) -> dict[str, pd.DataFrame]:
     """
-    Update costs for wind and solar generators added with pypsa-eur to those
-    cost in the planning year.
+    Read the candidate transport corridors between locations per carrier.
 
     Parameters
     ----------
-    n : pypsa.Network
-        Network to update generator costs
-    costs : pd.DataFrame
-        Cost assumptions DataFrame
-    line_length_factor : int | float, optional
-        Factor to multiply line lengths by, by default 1
-    landfall_lengths : dict, optional
-        Dictionary of landfall lengths per technology, by default None
-    profiles : dict[str, str]
-        Dictionary mapping technology names to profile file paths
-        e.g. {'offwind-dc': 'path/to/profile.nc'}
+    fn : str
+        Path to the candidate corridors from ``build_transmission_topology``.
+    length_factor : float
+        Factor applied to the great-circle lengths of the corridors.
+    carriers : list[str]
+        Carriers with a boolean selection column in the file.
+
+    Returns
+    -------
+    dict[str, pd.DataFrame]
+        Per carrier, the corridors with index ``"bus0 -> bus1"`` and columns
+        bus0, bus1, length, underwater_fraction.
     """
-
-    if landfall_lengths is None:
-        landfall_lengths = {}
-
-    # NB: solar costs are also manipulated for rooftop
-    # when distribution grid is inserted
-    carrier_cost_dict = {
-        "solar": "solar-utility",
-        "solar-hsat": "solar-hsat",
-        "onwind": "onwind",
-    }
-
-    for carrier, cost_key in carrier_cost_dict.items():
-        if carrier not in n.generators.carrier.values:
-            continue
-        n.generators.loc[n.generators.carrier == carrier, "capital_cost"] = costs.at[
-            cost_key, "capital_cost"
-        ]
-
-    # for offshore wind, need to calculated connection costs
-    for key, fn in profiles.items():
-        tech = key[len("profile_") :]
-        landfall_length = landfall_lengths.get(tech, 0.0)
-
-        if tech not in n.generators.carrier.values:
-            continue
-
-        with xr.open_dataset(fn) as ds:
-            # if-statement for compatibility with old profiles
-            if "year" in ds.indexes:
-                ds = ds.sel(year=ds.year.min(), drop=True)
-
-            ds = ds.stack(bus_bin=["bus", "bin"])
-
-            distance = ds["average_distance"].to_pandas()
-            distance.index = distance.index.map(flatten)
-            submarine_cost = costs.at[tech + "-connection-submarine", "capital_cost"]
-            underground_cost = costs.at[
-                tech + "-connection-underground", "capital_cost"
-            ]
-            connection_cost = line_length_factor * (
-                distance * submarine_cost + landfall_length * underground_cost
-            )
-
-            # Take 'offwind-float' capital cost for 'float', and 'offwind' capital cost for the rest ('ac' and 'dc')
-            midtech = tech.split("-", 2)[1]
-            if midtech == "float":
-                capital_cost = (
-                    costs.at[tech, "capital_cost"]
-                    + costs.at[tech + "-station", "capital_cost"]
-                    + connection_cost
-                )
-            else:
-                capital_cost = (
-                    costs.at["offwind", "capital_cost"]
-                    + costs.at[tech + "-station", "capital_cost"]
-                    + connection_cost
-                )
-
-            logger.info(
-                f"Added connection cost of {connection_cost.min():0.0f}-{connection_cost.max():0.0f} Eur/MW/a to {tech}"
-            )
-
-            n.generators.loc[n.generators.carrier == tech, "capital_cost"] = (
-                capital_cost.rename(index=lambda node: node + " " + tech)
-            )
+    columns = ["bus0", "bus1", "length", "underwater_fraction"]
+    corridors = gpd.read_file(fn)
+    if corridors.empty:  # e.g. single bus; an empty GeoJSON has no columns
+        return {c: pd.DataFrame(columns=columns) for c in carriers}
+    corridors = corridors.set_index("name")
+    corridors["length"] *= length_factor
+    return {c: pd.DataFrame(corridors.loc[corridors[c], columns]) for c in carriers}
 
 
 def add_carrier_buses(
@@ -546,8 +508,8 @@ def add_carrier_buses(
         onight_cost=onight_cost,
     )
 
-    fossils = ["coal", "gas", "oil", "lignite", "uranium"]
-    if options["fossil_fuels"] and carrier in fossils:
+    fossils = ["coal", "gas", "oil", "lignite"]
+    if (options["fossil_fuels"] and carrier in fossils) or carrier == "uranium":
         suffix = ""
 
         if carrier == "oil" and cf_industry["oil_refining_emissions"] > 0:
@@ -607,56 +569,13 @@ def add_carrier_buses(
             "Generator",
             nodes + suffix,
             bus=nodes + suffix,
-            p_nom_extendable=True,
+            p_nom=np.inf,
             carrier=carrier + suffix,
             marginal_cost=costs.at[carrier, "fuel"],
         )
 
 
-# TODO: PyPSA-Eur merge issue
-def remove_elec_base_techs(n: pypsa.Network, carriers_to_keep: dict) -> None:
-    """
-    Remove conventional generators (e.g. OCGT) and storage units (e.g.
-    batteries and H2) from base electricity-only network, since they're added
-    here differently using links.
-
-    Parameters
-    ----------
-    n : pypsa.Network
-        Network to remove components from
-    carriers_to_keep : dict
-        Dictionary specifying which carriers to keep for each component type
-        e.g. {'Generator': ['hydro'], 'StorageUnit': ['PHS']}
-    """
-    for c in n.components[list(carriers_to_keep.keys())]:
-        if c.static.empty:
-            continue
-        to_keep = carriers_to_keep[c.name]
-        to_remove = pd.Index(c.static.carrier.unique()).symmetric_difference(to_keep)
-        if to_remove.empty:
-            continue
-        logger.info(f"Removing {c.list_name} with carrier {list(to_remove)}")
-        names = c.static.index[c.static.carrier.isin(to_remove)]
-        n.remove(c.name, names)
-        n.carriers.drop(to_remove, inplace=True, errors="ignore")
-
-
-# TODO: PyPSA-Eur merge issue
-def remove_non_electric_buses(n):
-    """
-    Remove buses from pypsa-eur with carriers which are not AC buses.
-    """
-    if to_drop := list(n.buses.query("carrier not in ['AC', 'DC']").carrier.unique()):
-        logger.info(f"Drop buses from PyPSA-Eur with carrier: {to_drop}")
-        n.buses = n.buses[n.buses.carrier.isin(["AC", "DC"])]
-
-
-def patch_electricity_network(n, carriers_to_keep):
-    remove_elec_base_techs(n, carriers_to_keep)
-    remove_non_electric_buses(n)
-
-
-def add_eu_bus(n, x=-5.5, y=46):
+def add_eu_bus(n: pypsa.Network, x: float = -5.5, y: float = 46) -> None:
     """
     Add EU bus to the network.
 
@@ -668,14 +587,14 @@ def add_eu_bus(n, x=-5.5, y=46):
 
 
 def add_co2_tracking(
-    n,
-    costs,
-    options,
-    spatial,
-    sequestration_potential_file=None,
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    options: dict,
+    spatial: SimpleNamespace,
+    sequestration_potential_file: str | None = None,
     co2_price: float = 0.0,
-    co2_liquefaction=False,
-):
+    co2_liquefaction: bool = False,
+) -> None:
     """
     Add CO2 tracking components to the network including atmospheric CO2,
     CO2 storage, and sequestration infrastructure.
@@ -693,7 +612,6 @@ def add_co2_tracking(
             Dict with keys ``enable`` (bool), ``max_size`` (float),
             ``years_of_storage`` (float).
         - co2_sequestration_cost: float
-        - co2_sequestration_lifetime: float
         - co2_vent: bool
     spatial : SimpleNamespace
         Configuration options containing at least:
@@ -867,7 +785,7 @@ def add_co2_tracking(
         e_nom_max=e_nom_max,
         marginal_cost=-0.1,
         bus=sequestration_buses,
-        lifetime=options["co2_sequestration_lifetime"],
+        lifetime=np.inf,  # re-added each horizon, see add_brownfield
         carrier="co2 sequestered",
     )
 
@@ -881,11 +799,17 @@ def add_co2_tracking(
             bus1="co2 atmosphere",
             carrier="co2 vent",
             efficiency=1.0,
-            p_nom_extendable=True,
+            p_nom=np.inf,
         )
 
 
-def add_co2_network(n, costs, co2_network_cost_factor=1.0, co2_liquefaction=False):
+def add_co2_network(
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    pipeline_candidates: pd.DataFrame,
+    co2_network_cost_factor: float = 1.0,
+    co2_liquefaction: bool = False,
+) -> None:
     """
     Add CO2 transport network to the PyPSA network.
 
@@ -901,6 +825,8 @@ def add_co2_network(n, costs, co2_network_cost_factor=1.0, co2_liquefaction=Fals
         Cost assumptions for different technologies. Must contain entries for
         'CO2 pipeline' and 'CO2 submarine pipeline' with 'capital_cost' and 'lifetime'
         columns
+    pipeline_candidates : pd.DataFrame
+        Candidate pipeline corridors from `read_transport_corridors`
     co2_network_cost_factor : float, optional
         Factor to scale the capital costs of the CO2 network, default 1.0
     co2_liquefaction : bool, optional
@@ -915,13 +841,10 @@ def add_co2_network(n, costs, co2_network_cost_factor=1.0, co2_liquefaction=Fals
     -----
     The function creates bidirectional CO2 pipeline links between nodes, with costs
     depending on the underwater fraction of the pipeline. The network topology is
-    created using the create_network_topology helper function.
+    given by the candidate pipeline corridors.
     """
     logger.info("Adding CO2 network.")
-    co2_links = create_network_topology(n, "CO2 pipeline ")
-
-    if "underwater_fraction" not in co2_links.columns:
-        co2_links["underwater_fraction"] = 0.0
+    co2_links = pipeline_candidates.add_prefix("CO2 pipeline ", axis=0)
 
     cost_onshore = (
         (1 - co2_links.underwater_fraction)
@@ -971,7 +894,6 @@ def add_co2_network(n, costs, co2_network_cost_factor=1.0, co2_liquefaction=Fals
 def add_allam_gas(
     n: pypsa.Network,
     costs: pd.DataFrame,
-    pop_layout: pd.DataFrame,
     spatial: SimpleNamespace,
 ) -> None:
     """
@@ -991,8 +913,6 @@ def add_allam_gas(
         Costs and parameters for different technologies. Must contain 'allam' and 'gas'
         entries with columns for 'fixed', 'VOM', 'efficiency', 'lifetime', and
         'CO2 intensity' parameters
-    pop_layout : pd.DataFrame
-        DataFrame containing population layout data with nodes as index
     spatial : SimpleNamespace
         Container for spatial data with attributes:
         - gas.df: DataFrame with gas network nodes
@@ -1012,7 +932,7 @@ def add_allam_gas(
     """
     logger.info("Adding Allam cycle gas power plants.")
 
-    nodes = pop_layout.index
+    nodes = spatial.nodes
 
     n.add(
         "Link",
@@ -1035,7 +955,9 @@ def add_allam_gas(
     )
 
 
-def add_biomass_to_methanol(n, costs, spatial):
+def add_biomass_to_methanol(
+    n: pypsa.Network, costs: pd.DataFrame, spatial: SimpleNamespace
+) -> None:
     n.add(
         "Link",
         spatial.biomass.nodes,
@@ -1058,7 +980,44 @@ def add_biomass_to_methanol(n, costs, spatial):
     )
 
 
-def add_biomass_to_methanol_cc(n, costs, spatial):
+def capture_efficiency_loss(
+    costs: pd.DataFrame, co2_intensity: float, capture: str, c_v: float
+) -> float:
+    """
+    Electricity lost per unit of fuel for post-combustion carbon capture.
+
+    Includes electricity for capture and compression, and the electricity lost
+    by extracting steam for solvent regeneration from the turbine. The energy
+    inputs of the capture technology are given per tonne of CO2 captured.
+
+    Parameters
+    ----------
+    costs : pd.DataFrame
+        Technology cost assumptions.
+    co2_intensity : float
+        CO2 in the flue gas per unit of fuel (tCO2/MWh_fuel).
+    capture : str
+        Name of the carbon capture technology in `costs`.
+    c_v : float
+        Electricity lost per unit of heat extracted from the steam turbine
+        (MWh_el/MWh_th), the Cv value of extraction plants.
+
+    Returns
+    -------
+    float
+        Reduction of the electrical efficiency (MWh_el/MWh_fuel).
+    """
+    co2_captured = co2_intensity * costs.at[capture, "capture_rate"]
+    return co2_captured * (
+        costs.at[capture, "electricity-input"]
+        + costs.at[capture, "compression-electricity-input"]
+        + costs.at[capture, "heat-input"] * c_v
+    )
+
+
+def add_biomass_to_methanol_cc(
+    n: pypsa.Network, costs: pd.DataFrame, spatial: SimpleNamespace
+) -> None:
     n.add(
         "Link",
         spatial.biomass.nodes,
@@ -1089,11 +1048,17 @@ def add_biomass_to_methanol_cc(n, costs, spatial):
     )
 
 
-def add_methanol_to_power(n, costs, pop_layout, spatial, options, types=None):
+def add_methanol_to_power(
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    spatial: SimpleNamespace,
+    options: dict,
+    types: dict | None = None,
+) -> None:
     if types is None:
         types = {}
 
-    nodes = pop_layout.index
+    nodes = spatial.nodes
 
     if types["allam"]:
         logger.info("Adding Allam cycle methanol power plants.")
@@ -1158,13 +1123,11 @@ def add_methanol_to_power(n, costs, pop_layout, spatial, options, types=None):
             * options["cc_capital_cost_factor"]["gas"]
             * costs.at["methanolisation", "carbondioxide-input"]
         )
-        efficiency_cc = (
-            costs.at["CCGT", "efficiency"]
-            - (
-                costs.at["cement capture", "electricity-input"]
-                + costs.at["cement capture", "compression-electricity-input"]
-            )
-            * costs.at["methanolisation", "carbondioxide-input"]
+        efficiency_cc = costs.at["CCGT", "efficiency"] - capture_efficiency_loss(
+            costs,
+            costs.at["methanolisation", "carbondioxide-input"],
+            "cement capture",
+            costs.at["CCGT", "c_v"],
         )
         onight_cost_cc = (
             onight_cost
@@ -1216,7 +1179,9 @@ def add_methanol_to_power(n, costs, pop_layout, spatial, options, types=None):
         )
 
 
-def add_methanol_reforming(n, costs, spatial):
+def add_methanol_reforming(
+    n: pypsa.Network, costs: pd.DataFrame, spatial: SimpleNamespace
+) -> None:
     logger.info("Adding methanol steam reforming.")
 
     tech = "Methanol steam reforming"
@@ -1241,7 +1206,9 @@ def add_methanol_reforming(n, costs, spatial):
     )
 
 
-def add_methanol_reforming_cc(n, costs, spatial, options):
+def add_methanol_reforming_cc(
+    n: pypsa.Network, costs: pd.DataFrame, spatial: SimpleNamespace, options: dict
+) -> None:
     logger.info("Adding methanol steam reforming with carbon capture.")
 
     tech = "Methanol steam reforming"
@@ -1293,7 +1260,44 @@ def add_methanol_reforming_cc(n, costs, spatial, options):
     )
 
 
-def add_dac(n, costs, spatial):
+def add_meoh_to_oa(n, costs, spatial, cf_industry):
+    logger.info("Adding MeOH-to-Olefins/Aromatics for High Value Chemicals.")
+    tech = "methanol-to-olefins/aromatics"
+
+    naphtha_per_t_hvc = cf_industry["MWh_naphtha_per_tHVC"]
+
+    # carbon of the methanol that does not end up in the naphtha equivalent
+    process_emissions = (
+        costs.at["methanol", "CO2 intensity"]
+        - naphtha_per_t_hvc
+        / costs.at[tech, "methanol-input"]
+        * costs.at["oil", "CO2 intensity"]
+    )
+    n.add("Carrier", "methanol-to-olefins/aromatics")
+
+    n.add(
+        "Link",
+        spatial.nodes,
+        suffix=f" {tech}",
+        bus0=spatial.methanol.nodes,
+        bus1=spatial.oil.naphtha,
+        bus2=spatial.nodes,
+        bus3=spatial.co2.process_emissions,
+        efficiency=1
+        / costs.at[tech, "methanol-input"]
+        * naphtha_per_t_hvc,  # MtO costs are per t HVC, naphtha is in MWh
+        efficiency2=-costs.at[tech, "electricity-input"]
+        / costs.at[tech, "methanol-input"],
+        efficiency3=process_emissions,
+        carrier=tech,
+        p_nom_extendable=True,
+        capital_cost=costs.at[tech, "capital_cost"] / costs.at[tech, "methanol-input"],
+        marginal_cost=costs.at[tech, "VOM"] / costs.at[tech, "methanol-input"],
+        lifetime=costs.at[tech, "lifetime"],
+    )
+
+
+def add_dac(n: pypsa.Network, costs: pd.DataFrame, spatial: SimpleNamespace) -> None:
     heat_carriers = ["urban central heat", "services urban decentral heat"]
     heat_buses = n.buses.index[n.buses.carrier.isin(heat_carriers)]
     locations = n.buses.location[heat_buses]
@@ -1325,7 +1329,257 @@ def add_dac(n, costs, spatial):
     )
 
 
-def cycling_shift(df, steps=1):
+def add_rock_weathering(
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    spatial: SimpleNamespace,
+    options: dict,
+    land_file: str,
+) -> None:
+    """
+    Add enhanced rock weathering as carbon dioxide removal option.
+
+    One link per node removes CO2 from the atmosphere and consumes the
+    electricity for grinding and spreading the rock. The removal is permanent,
+    so no storage is tracked. The annual potential of the eligible cropland
+    limits the capacity of the link at a constant removal rate.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        The PyPSA network container object
+    costs : pd.DataFrame
+        Costs and parameters with an "Enhanced Weathering" entry
+    spatial : SimpleNamespace
+        Spatial configuration containing the nodes
+    options : dict
+        Sector options with the ``rock_weathering`` settings
+    land_file : str
+        Path to the usable land per node (km2)
+    """
+    logger.info("Adding enhanced rock weathering.")
+
+    config = options["rock_weathering"]
+    land = pd.read_csv(land_file, index_col=0)["area"].reindex(spatial.nodes)
+    potential = land * config["co2_removal_per_sqkm"]
+
+    n.add("Carrier", "rock weathering")
+
+    n.add(
+        "Link",
+        spatial.nodes,
+        suffix=" rock weathering",
+        bus0="co2 atmosphere",
+        bus1=spatial.nodes,
+        carrier="rock weathering",
+        efficiency=-costs.at["Enhanced Weathering", "electricity-input"],
+        marginal_cost=costs.at["Enhanced Weathering", "VOM"],
+        p_nom_extendable=True,
+        p_nom_max=potential / 8760,
+    )
+
+
+def add_biochar(
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    spatial: SimpleNamespace,
+    options: dict,
+    land_file: str,
+) -> None:
+    """
+    Add biochar from the pyrolysis of solid biomass as carbon dioxide removal option.
+
+    One link per node removes CO2 from the atmosphere, consumes solid biomass
+    and electricity, and can feed heat into district heating. Only the carbon
+    that stays in the biochar counts as removal, the rest of the biomass
+    carbon returns to the atmosphere. The removal is permanent, so no storage
+    is tracked. The biochar that the eligible cropland can take up per year
+    limits the capacity of the link at a constant removal rate.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        The PyPSA network container object
+    costs : pd.DataFrame
+        Costs and parameters with a "biochar pyrolysis" entry
+    spatial : SimpleNamespace
+        Spatial configuration containing the nodes and the biomass buses
+    options : dict
+        Sector options with the ``biochar`` settings
+    land_file : str
+        Path to the usable land per node (km2)
+    """
+    logger.info("Adding biochar.")
+
+    config = options["biochar"]
+    land = pd.read_csv(land_file, index_col=0)["area"].reindex(spatial.nodes)
+
+    tech = "biochar pyrolysis"
+    co2_per_tonne_biochar = 1 / (
+        costs.at[tech, "biomass-input"] * costs.at[tech, "biochar-output"]
+    )
+    biochar_per_year = (
+        land * config["application_per_sqkm"] / config["application_years"]
+    )
+    potential = biochar_per_year * co2_per_tonne_biochar
+
+    urban_central = spatial.nodes + " urban central heat"
+    urban_central = urban_central.where(urban_central.isin(n.buses.index), "")
+
+    n.add("Carrier", "biochar")
+
+    n.add(
+        "Link",
+        spatial.nodes,
+        suffix=" biochar",
+        bus0="co2 atmosphere",
+        bus1=spatial.biomass.df.loc[spatial.nodes, "nodes"].values,
+        bus2=spatial.nodes,
+        bus3=urban_central,
+        carrier="biochar",
+        efficiency=-costs.at[tech, "biomass-input"],
+        efficiency2=-costs.at[tech, "electricity-input"],
+        efficiency3=costs.at[tech, "heat-output"] * config["use_waste_heat"],
+        capital_cost=costs.at[tech, "capital_cost"],
+        marginal_cost=costs.at[tech, "VOM"],
+        p_nom_extendable=True,
+        p_nom_max=potential / 8760,
+        lifetime=costs.at[tech, "lifetime"],
+    )
+
+
+def add_afforestation(
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    spatial: SimpleNamespace,
+    options: dict,
+    potentials_file: str,
+    nyears: float = 1,
+) -> None:
+    """
+    Add afforestation as carbon dioxide removal option.
+
+    One generator per node removes CO2 from the atmosphere at the mean
+    sequestration rate of a new forest over its rotation. Only the share
+    credited under the EU Carbon Removals and Carbon Farming regulation counts
+    as removal. The investment per hectare is annualised over the rotation age,
+    which is also the lifetime. The seasonal cycle of the growth is ignored,
+    because only the annual sum enters the carbon budget. With myopic
+    foresight, a forest that reaches its rotation age frees its land again.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        The PyPSA network container object
+    costs : pd.DataFrame
+        Costs and parameters with an "afforestation restorative" entry (investment per hectare)
+    spatial : SimpleNamespace
+        Spatial configuration containing the nodes
+    options : dict
+        Sector options with the ``afforestation`` settings
+    potentials_file : str
+        Path to the potential (tCO2/a), sequestration rate (tCO2/ha/a) and
+        rotation age (a) per node
+    nyears : float
+        Number of years modelled, to scale the annualised investment
+    """
+    logger.info("Adding afforestation.")
+
+    df = pd.read_csv(potentials_file, index_col=0).reindex(spatial.nodes)
+    credited = options["afforestation"]["credited_share"]
+
+    tech = "afforestation restorative"
+    annuity = pypsa.costs.annuity(costs.at[tech, "discount rate"], df["rotation_age"])
+    cost_per_hectare = (
+        costs.at[tech, "investment"] * (annuity + costs.at[tech, "FOM"] / 100) * nyears
+    )
+
+    n.add("Carrier", "afforestation")
+
+    n.add(
+        "Generator",
+        spatial.nodes,
+        suffix=" afforestation",
+        bus="co2 atmosphere",
+        carrier="afforestation",
+        sign=-1,
+        p_nom_extendable=True,
+        p_nom_max=df["potential"] * credited / 8760,
+        capital_cost=cost_per_hectare / (df["rate"] * credited) * 8760,
+        lifetime=df["rotation_age"],
+    )
+
+
+def add_perennials(
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    spatial: SimpleNamespace,
+    options: dict,
+    biomass_potentials_file: str,
+) -> None:
+    """
+    Add perennial grass on freed cropland as carbon dioxide removal option.
+
+    The phase-out of unsustainable bioliquids frees the cropland of their
+    feedstock. Perennial grass on this land raises the soil carbon, which is
+    credited as removal. One link per node removes CO2 from the atmosphere,
+    consumes electricity and yields biogas from refining the harvested grass
+    in the harvest months. The removal is permanent, so no storage is tracked.
+    The freed cropland limits the capacity of the link.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        The PyPSA network container object
+    costs : pd.DataFrame
+        Costs and parameters with a "perennials refining" entry (per tonne of dry matter)
+    spatial : SimpleNamespace
+        Spatial configuration containing the nodes and the biogas buses
+    options : dict
+        Sector options with the ``perennials`` settings
+    biomass_potentials_file : str
+        Path to the biomass potentials with the bioliquids phased out per node (MWh/a)
+    """
+    logger.info("Adding perennials.")
+
+    config = options["perennials"]
+    phased_out = pd.read_csv(biomass_potentials_file, index_col=0)[
+        "bioliquids phased out"
+    ].reindex(spatial.nodes)
+    cropland = phased_out * config["hectares_per_mwh"]
+    potential = cropland * config["co2_removal_per_hectare"]
+
+    names = spatial.nodes + " perennials"
+    harvest = n.snapshots.month.isin(config["harvest_months"])
+    p_max_pu = pd.DataFrame(1.0, n.snapshots, names).mul(harvest, axis=0)
+    harvest_hours = 8760 * len(config["harvest_months"]) / 12
+
+    tech = "perennials refining"
+    grass_per_co2 = config["yield_per_hectare"] / config["co2_removal_per_hectare"]
+
+    n.add("Carrier", "perennials")
+
+    n.add(
+        "Link",
+        names,
+        bus0="co2 atmosphere",
+        bus1=spatial.nodes,
+        bus2=spatial.gas.df.loc[spatial.nodes, "biogas"].values,
+        carrier="perennials",
+        efficiency=-costs.at[tech, "electricity-input"] * grass_per_co2,
+        efficiency2=costs.at[tech, "biogas-output"] * grass_per_co2,
+        capital_cost=costs.at[tech, "capital_cost"] * grass_per_co2,
+        marginal_cost=costs.at[tech, "VOM"] * grass_per_co2,
+        p_nom_extendable=True,
+        p_nom_max=potential.values / harvest_hours,
+        p_max_pu=p_max_pu,
+        lifetime=costs.at[tech, "lifetime"],
+    )
+
+
+def cycling_shift(
+    df: pd.DataFrame | pd.Series, steps: int = 1
+) -> pd.DataFrame | pd.Series:
     """
     Cyclic shift on index of pd.Series|pd.DataFrame by number of steps.
     """
@@ -1336,7 +1590,6 @@ def cycling_shift(df, steps=1):
 def add_generation(
     n: pypsa.Network,
     costs: pd.DataFrame,
-    pop_layout: pd.DataFrame,
     conventionals: dict[str, str],
     spatial: SimpleNamespace,
     options: dict,
@@ -1354,8 +1607,6 @@ def add_generation(
         The PyPSA network container object
     costs : pd.DataFrame
         DataFrame containing cost and technical parameters for different technologies
-    pop_layout : pd.DataFrame
-        DataFrame with population layout data, used for demand nodes
     conventionals : Dict[str, str]
         Dictionary mapping generator types to their energy carriers
         e.g., {'OCGT': 'gas', 'CCGT': 'gas', 'coal': 'coal'}
@@ -1380,7 +1631,7 @@ def add_generation(
     """
     logger.info("Adding electricity generation")
 
-    nodes = pop_layout.index
+    nodes = spatial.nodes
 
     for generator, carrier in conventionals.items():
         carrier_nodes = vars(spatial)[carrier].nodes
@@ -1417,7 +1668,6 @@ def add_generation(
 def add_ammonia(
     n: pypsa.Network,
     costs: pd.DataFrame,
-    pop_layout: pd.DataFrame,
     spatial: SimpleNamespace,
     cf_industry: dict,
 ) -> None:
@@ -1435,8 +1685,6 @@ def add_ammonia(
     costs : pd.DataFrame
         Technology cost assumptions with MultiIndex columns containing
         'fixed', 'VOM', 'efficiency', 'lifetime', etc.
-    pop_layout : pd.DataFrame
-        Population layout data with index of location nodes
     spatial : Namespace
         Configuration object containing ammonia-specific spatial information
         with attributes:
@@ -1462,7 +1710,7 @@ def add_ammonia(
     """
     logger.info("Adding ammonia carrier with synthesis, cracking and storage")
 
-    nodes = pop_layout.index
+    nodes = spatial.nodes
 
     n.add("Carrier", "NH3")
 
@@ -1528,8 +1776,8 @@ def insert_electricity_distribution_grid(
     n: pypsa.Network,
     costs: pd.DataFrame,
     options: dict,
-    pop_layout: pd.DataFrame,
     solar_rooftop_potentials_fn: str,
+    solar_dc_ac_ratio: float,
 ) -> None:
     """
     Insert electricity distribution grid components into the network.
@@ -1550,10 +1798,10 @@ def insert_electricity_distribution_grid(
         Configuration options containing at least:
         - transmission_efficiency: dict with distribution grid parameters
         - marginal_cost_storage: float for storage operation costs
-    pop_layout : pd.DataFrame
-        Population data per node with at least:
-        - 'total' column containing population in thousands
-        Index should match network nodes
+    solar_rooftop_potentials_fn : str
+        Path to the rooftop solar potentials; empty if there are none
+    solar_dc_ac_ratio : float
+        DC/AC ratio of the utility-scale solar availability time series
 
     Returns
     -------
@@ -1624,7 +1872,10 @@ def insert_electricity_distribution_grid(
     v2gs = n.links.index[n.links.carrier == "V2G"]
     n.links.loc[v2gs, "bus1"] += " low voltage"
 
-    hps = n.links.index[n.links.carrier.str.contains("heat pump")]
+    industry = n.links.carrier.str.contains("industry (?:heat pump|electric boiler)")
+    n.links.loc[industry, "bus0"] += " low voltage"
+
+    hps = n.links.index[n.links.carrier.str.contains("heat pump") & ~industry]
     n.links.loc[hps, "bus1"] += " low voltage"
 
     rh = n.links.index[n.links.carrier.str.contains("resistive heater")]
@@ -1643,6 +1894,9 @@ def insert_electricity_distribution_grid(
         potential = pd.read_csv(fn, index_col=["bus", "bin"]).squeeze(axis=1)
         potential.index = potential.index.map(flatten) + " solar"
 
+        dc_ac_scaling = options["solar_rooftop_dc_ac_ratio"] / solar_dc_ac_ratio
+        p_max_pu = dc_ac_scaling * n.generators_t.p_max_pu[solar]
+
         n.add(
             "Generator",
             solar,
@@ -1655,7 +1909,7 @@ def insert_electricity_distribution_grid(
             capital_cost=costs.at["solar-rooftop", "capital_cost"],
             onight_cost=costs.at["solar-rooftop", "investment"],
             efficiency=n.generators.loc[solar, "efficiency"],
-            p_max_pu=n.generators_t.p_max_pu[solar],
+            p_max_pu=p_max_pu.clip(upper=1),
             lifetime=costs.at["solar-rooftop", "lifetime"],
         )
 
@@ -1770,7 +2024,7 @@ def insert_gas_distribution_costs(
     n.links.loc[mchp, "onight_cost"] += onight_cost
 
 
-def add_electricity_grid_connection(n, costs):
+def add_electricity_grid_connection(n: pypsa.Network, costs: pd.DataFrame) -> None:
     carriers = ["onwind", "solar", "solar-hsat"]
 
     gens = n.generators.index[n.generators.carrier.isin(carriers)]
@@ -1787,16 +2041,16 @@ def add_electricity_grid_connection(n, costs):
 
 
 def add_h2_gas_infrastructure(
-    n,
-    costs,
-    pop_layout,
-    h2_cavern_file,
-    cavern_types,
-    clustered_gas_network_file,
-    gas_input_nodes,
-    spatial,
-    options,
-):
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    h2_cavern_file: str,
+    cavern_types: list[str],
+    clustered_gas_network_file: str,
+    gas_input_nodes: pd.DataFrame,
+    spatial: SimpleNamespace,
+    options: dict,
+    pipeline_candidates: pd.DataFrame,
+) -> None:
     """
     Add hydrogen and gas infrastructure to the network.
 
@@ -1806,8 +2060,6 @@ def add_h2_gas_infrastructure(
         The PyPSA network container object
     costs : pd.DataFrame
         Technology cost assumptions
-    pop_layout : pd.DataFrame
-        Population layout with index of locations/nodes
     h2_cavern_file : str
         Path to CSV file containing hydrogen cavern storage potentials
     cavern_types : list
@@ -1823,16 +2075,21 @@ def add_h2_gas_infrastructure(
         Key options include:
         - hydrogen_fuel_cell : bool
         - hydrogen_turbine : bool
+        - electrolysis : bool
         - hydrogen_underground_storage : bool
         - gas_network : bool
         - H2_retrofit : bool
         - H2_network : bool
         - methanation : bool
         - coal_cc : bool
+        - ccgt_cc : bool
         - SMR_cc : bool
         - SMR : bool
         - min_part_load_methanation : float
         - cc_fraction : float
+    pipeline_candidates : pd.DataFrame
+        Candidate pipeline corridors from `read_transport_corridors`, extended
+        by the corridors of the existing gas pipelines
 
     Returns
     -------
@@ -1852,25 +2109,27 @@ def add_h2_gas_infrastructure(
 
     logger.info("Add hydrogen storage")
 
-    nodes = pop_layout.index
+    nodes = spatial.nodes
 
     n.add("Carrier", "H2")
 
     n.add("Bus", nodes + " H2", location=nodes, carrier="H2", unit="MWh_LHV")
 
-    n.add(
-        "Link",
-        nodes + " H2 Electrolysis",
-        bus1=nodes + " H2",
-        bus0=nodes,
-        p_nom_extendable=True,
-        carrier="H2 Electrolysis",
-        efficiency=costs.at["electrolysis", "efficiency"],
-        capital_cost=costs.at["electrolysis", "capital_cost"],
-        onight_cost=costs.at["electrolysis", "investment"],
-        p_min_pu=options["min_part_load_electrolysis"],
-        lifetime=costs.at["electrolysis", "lifetime"],
-    )
+    if options["electrolysis"]:
+        logger.info("Adding hydrogen electrolysis for power-to-gas conversion.")
+        n.add(
+            "Link",
+            nodes + " H2 Electrolysis",
+            bus1=nodes + " H2",
+            bus0=nodes,
+            p_nom_extendable=True,
+            carrier="H2 Electrolysis",
+            efficiency=costs.at["electrolysis", "efficiency"],
+            capital_cost=costs.at["electrolysis", "capital_cost"],
+            onight_cost=costs.at["electrolysis", "investment"],
+            p_min_pu=options["min_part_load_electrolysis"],
+            lifetime=costs.at["electrolysis", "lifetime"],
+        )
 
     if options["hydrogen_fuel_cell"]:
         logger.info("Adding hydrogen fuel cell for re-electrification.")
@@ -1982,6 +2241,13 @@ def add_h2_gas_infrastructure(
         )
 
         gas_pipes = pd.read_csv(clustered_gas_network_file, index_col=0)
+
+        # pipelines can end in offshore regions of buses without onshore region
+        junctions = pd.Index(gas_pipes[["bus0", "bus1"]].stack()).unique()
+        junctions = junctions.difference(nodes)
+        n.add(
+            "Bus", junctions + " gas", location=junctions, carrier="gas", unit="MWh_LHV"
+        )
 
         if options["H2_retrofit"]:
             gas_pipes["p_nom_max"] = gas_pipes.p_nom
@@ -2104,6 +2370,11 @@ def add_h2_gas_infrastructure(
         fr = "gas pipeline"
         to = "H2 pipeline retrofitted"
         h2_pipes = gas_pipes.rename(index=lambda x: x.replace(fr, to))
+        junctions = pd.Index(h2_pipes[["bus0", "bus1"]].stack()).unique()
+        junctions = junctions.difference(nodes)
+        n.add(
+            "Bus", junctions + " H2", location=junctions, carrier="H2", unit="MWh_LHV"
+        )
 
         n.add(
             "Link",
@@ -2126,9 +2397,11 @@ def add_h2_gas_infrastructure(
     if options["H2_network"]:
         logger.info("Add options for new hydrogen pipelines.")
 
-        h2_pipes = create_network_topology(
-            n, "H2 pipeline ", carriers=["DC", "gas pipeline"]
+        gas_corridors = create_network_topology(
+            n, "", carriers=["gas pipeline"], include_lines=False
         )
+        h2_pipes = pipeline_candidates.combine_first(gas_corridors)
+        h2_pipes = h2_pipes.add_prefix("H2 pipeline ", axis=0)
         h2_buses_loc = n.buses.query("carrier == 'H2'").location  # noqa: F841
         h2_pipes = h2_pipes.query("bus0 in @h2_buses_loc and bus1 in @h2_buses_loc")
 
@@ -2211,13 +2484,11 @@ def add_h2_gas_infrastructure(
         )
 
     if options["coal_cc"]:
-        efficiency_cc = (
-            costs.at["coal", "efficiency"]
-            - (
-                costs.at["biomass CHP capture", "electricity-input"]
-                + costs.at["biomass CHP capture", "compression-electricity-input"]
-            )
-            * costs.at["coal", "CO2 intensity"]
+        efficiency_cc = costs.at["coal", "efficiency"] - capture_efficiency_loss(
+            costs,
+            costs.at["coal", "CO2 intensity"],
+            "cement capture",
+            costs.at["central coal CHP", "c_v"],
         )
         n.add(
             "Link",
@@ -2231,19 +2502,49 @@ def add_h2_gas_infrastructure(
             * costs.at["coal", "VOM"],  # NB: VOM is per MWel
             capital_cost=costs.at["coal", "efficiency"]
             * costs.at["coal", "capital_cost"]
-            + costs.at["biomass CHP capture", "capital_cost"]
+            + costs.at["cement capture", "capital_cost"]
+            * options["cc_capital_cost_factor"]["coal"]
             * costs.at["coal", "CO2 intensity"],  # NB: fixed cost is per MWel
             onight_cost=costs.at["coal", "efficiency"] * costs.at["coal", "investment"]
             + costs.at["biomass CHP capture", "investment"]
             * costs.at["coal", "CO2 intensity"],
             p_nom_extendable=True,
-            carrier="coal",
+            carrier="coal CC",
             efficiency=efficiency_cc,
             efficiency2=costs.at["coal", "CO2 intensity"]
-            * (1 - costs.at["biomass CHP capture", "capture_rate"]),
+            * (1 - costs.at["cement capture", "capture_rate"]),
             efficiency3=costs.at["coal", "CO2 intensity"]
-            * costs.at["biomass CHP capture", "capture_rate"],
+            * costs.at["cement capture", "capture_rate"],
             lifetime=costs.at["coal", "lifetime"],
+        )
+
+    if options["ccgt_cc"]:
+        co2_intensity = costs.at["gas", "CO2 intensity"]
+        n.add(
+            "Link",
+            spatial.nodes,
+            suffix=" CCGT CC",
+            bus0=spatial.gas.df.loc[spatial.nodes, "nodes"].values,
+            bus1=spatial.nodes,
+            bus2="co2 atmosphere",
+            bus3=spatial.co2.df.loc[spatial.nodes, "nodes"].values,
+            carrier="CCGT CC",
+            p_nom_extendable=True,
+            capital_cost=costs.at["CCGT", "efficiency"]
+            * costs.at["CCGT", "capital_cost"]
+            + costs.at["cement capture", "capital_cost"]
+            * options["cc_capital_cost_factor"]["gas"]
+            * co2_intensity,  # NB: fixed cost is per MWel
+            marginal_cost=costs.at["CCGT", "efficiency"]
+            * costs.at["CCGT", "VOM"],  # NB: VOM is per MWel
+            efficiency=costs.at["CCGT", "efficiency"]
+            - capture_efficiency_loss(
+                costs, co2_intensity, "cement capture", costs.at["CCGT", "c_v"]
+            ),
+            efficiency2=co2_intensity
+            * (1 - costs.at["cement capture", "capture_rate"]),
+            efficiency3=co2_intensity * costs.at["cement capture", "capture_rate"],
+            lifetime=costs.at["CCGT", "lifetime"],
         )
 
     if options["SMR_cc"]:
@@ -2282,7 +2583,7 @@ def add_h2_gas_infrastructure(
         )
 
 
-def check_land_transport_shares(shares):
+def check_land_transport_shares(shares: pd.Series) -> None:
     # Sums up the shares, ignoring None values
     total_share = sum(filter(None, shares))
     if total_share != 1:
@@ -2293,13 +2594,13 @@ def check_land_transport_shares(shares):
 
 
 def get_temp_efficency(
-    car_efficiency,
-    temperature,
-    deadband_lw,
-    deadband_up,
-    degree_factor_lw,
-    degree_factor_up,
-):
+    car_efficiency: float,
+    temperature: pd.DataFrame | pd.Series,
+    deadband_lw: float,
+    deadband_up: float,
+    degree_factor_lw: float,
+    degree_factor_up: float,
+) -> pd.DataFrame | pd.Series:
     """
     Correct temperature depending on heating and cooling for respective car
     type.
@@ -2675,23 +2976,23 @@ def add_ice_cars(
         bus2="co2 atmosphere",
         carrier="land transport oil",
         efficiency2=costs.at["oil", "CO2 intensity"],
-        p_nom_extendable=True,
+        p_nom=np.inf,
     )
 
 
 def add_land_transport(
-    n,
-    costs,
-    transport_demand_file,
-    transport_data_file,
-    avail_profile_file,
-    dsm_profile_file,
-    temp_air_total_file,
-    cf_industry,
-    options,
-    spatial,
-    investment_year,
-    nodes,
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    transport_demand_file: str,
+    transport_data_file: str,
+    avail_profile_file: str,
+    dsm_profile_file: str,
+    temp_air_total_file: str,
+    cf_industry: dict,
+    options: dict,
+    spatial: SimpleNamespace,
+    current_horizon: int,
+    nodes: pd.Index,
 ) -> None:
     """
     Add land transport demand and infrastructure to the network.
@@ -2719,7 +3020,7 @@ def add_land_transport(
         - land_transport_ice_share
     spatial : SimpleNamespace
         Configuration options containing at least spatial information on nodes, h2 and oil
-    investment_year : int
+    current_horizon : int
         Year for which to get the transport shares
     nodes : list-like
         List of spatial nodes to consider
@@ -2742,7 +3043,7 @@ def add_land_transport(
     # read in transport demand in units driven km [100 km]
     transport = pd.read_csv(transport_demand_file, index_col=0, parse_dates=True)
     # transport growth factor
-    demand_factor = get(options["land_transport_demand_factor"], investment_year)
+    demand_factor = get(options["land_transport_demand_factor"], current_horizon)
     if demand_factor != 1:
         logger.warning(
             f"Changing land transport demand by {demand_factor * 100 - 100:+.2f}%."
@@ -2760,7 +3061,7 @@ def add_land_transport(
     shares = pd.Series()
     for engine in engine_types:
         share_key = f"land_transport_{engine}_share"
-        shares[engine] = get(options[share_key], investment_year)
+        shares[engine] = get(options[share_key], current_horizon)
         if logger:
             logger.info(f"{engine} share: {shares[engine] * 100}%")
 
@@ -2782,7 +3083,7 @@ def add_land_transport(
             temperature,
             spatial,
             options,
-            investment_year,
+            current_horizon,
         )
 
     if shares["fuel_cell"] > 0:
@@ -2894,14 +3195,13 @@ def add_heat(
     floor_area_file: str,
     heat_source_profile_files: dict[str, str],
     heat_dsm_profile_file: str,
-    params: dict,
     pop_weighted_energy_totals: pd.DataFrame,
     heating_efficiencies: pd.DataFrame,
     pop_layout: pd.DataFrame,
     spatial: object,
     options: dict,
-    investment_year: int,
-):
+    current_horizon: int,
+) -> None:
     """
     Add heat sector to the network including heat demand, heat pumps, storage, and conversion technologies.
 
@@ -2943,11 +3243,6 @@ def add_heat(
         Dictionary mapping heat source names to their data file paths
     heat_dsm_profile_file : str
         Path to CSV file containing demand-side management profiles for heat
-    params : dict
-        Dictionary containing parameters including:
-        - heat_pump_sources
-        - heat_utilisation_potentials
-        - direct_utilisation_heat_sources
     pop_weighted_energy_totals : pd.DataFrame
         Population-weighted energy totals by region
     heating_efficiencies : pd.DataFrame
@@ -2958,7 +3253,7 @@ def add_heat(
         Object containing spatial data with attributes for different carriers (gas, co2, etc.)
     options : dict
         Dictionary containing configuration options for heat sector components
-    investment_year : int
+    current_horizon : int
         Year for which to get the heat sector components and costs
 
     Returns
@@ -2979,6 +3274,8 @@ def add_heat(
     """
     logger.info("Add heat sector")
 
+    enable_ptes = options["district_heating"]["ptes"]["enable"]
+
     sectors = [sector.value for sector in HeatSector]
 
     heat_demand = build_heat_demand(
@@ -2998,7 +3295,7 @@ def add_heat(
 
     # exogenously reduce space heat demand
     if options["reduce_space_heat_exogenously"]:
-        dE = get(options["reduce_space_heat_exogenously_factor"], investment_year)
+        dE = get(options["reduce_space_heat_exogenously_factor"], current_horizon)
         logger.info(f"Assumed space heat reduction of {dE:.2%}")
         for sector in sectors:
             heat_demand[sector + " space"] = (1 - dE) * heat_demand[sector + " space"]
@@ -3021,7 +3318,7 @@ def add_heat(
         if heat_system == HeatSystem.URBAN_CENTRAL:
             nodes = dist_fraction.index[dist_fraction > 0]
         else:
-            nodes = pop_layout.index
+            nodes = spatial.nodes
 
         n.add("Carrier", f"{heat_system} heat")
 
@@ -3040,11 +3337,11 @@ def add_heat(
                 bus=nodes + f" {heat_system} heat",
                 location=nodes,
                 carrier=f"{heat_system} heat vent",
-                p_nom_extendable=True,
+                p_nom=np.inf,
                 p_max_pu=0,
                 p_min_pu=-1,
                 unit="MWh_th",
-                marginal_cost=-params["sector"]["marginal_cost_heat_vent"],
+                marginal_cost=-options["marginal_cost_heat_vent"],
             )
 
         ## Add heat load
@@ -3108,9 +3405,9 @@ def add_heat(
                 .multiply(factor)
             )
 
-            heat_dsm_restriction_value = options["residential_heat"]["dsm"][
-                "restriction_value"
-            ].get(investment_year)
+            heat_dsm_restriction_value = get(
+                options["residential_heat"]["dsm"]["restriction_value"], current_horizon
+            )
             heat_dsm_profile = heat_dsm_profile * heat_dsm_restriction_value
             e_nom = e_nom.max()
 
@@ -3140,7 +3437,7 @@ def add_heat(
 
             logger.info(f"Adding DSM in {heat_system} heating.")
 
-        if options["tes"]:
+        if options["ttes"]:
             n.add("Carrier", f"{heat_system} water tanks")
 
             n.add(
@@ -3221,98 +3518,90 @@ def add_heat(
                 ],
             )
 
-            if heat_system == HeatSystem.URBAN_CENTRAL:
-                n.add("Carrier", f"{heat_system} water pits")
+        if enable_ptes and heat_system == HeatSystem.URBAN_CENTRAL:
+            n.add("Carrier", f"{heat_system} water pits")
 
-                n.add(
-                    "Bus",
-                    nodes + f" {heat_system} water pits",
-                    location=nodes,
-                    carrier=f"{heat_system} water pits",
-                    unit="MWh_th",
+            n.add(
+                "Bus",
+                nodes + f" {heat_system} water pits",
+                location=nodes,
+                carrier=f"{heat_system} water pits",
+                unit="MWh_th",
+            )
+
+            energy_to_power_ratio_water_pit = costs.at[
+                "central water pit storage", "energy to power ratio"
+            ]
+
+            n.add(
+                "Link",
+                nodes,
+                suffix=f" {heat_system} water pits charger",
+                bus0=nodes + f" {heat_system} heat",
+                bus1=nodes + f" {heat_system} water pits",
+                efficiency=costs.at[
+                    "central water pit charger",
+                    "efficiency",
+                ],
+                carrier=f"{heat_system} water pits charger",
+                p_nom_extendable=True,
+                lifetime=costs.at["central water pit storage", "lifetime"],
+                marginal_cost=costs.at["central water pit charger", "marginal_cost"],
+            )
+
+            if options["district_heating"]["ptes"]["supplemental_heating"]["enable"]:
+                ptes_supplemental_heating_required = (
+                    xr.open_dataarray(ptes_direct_utilisation_profile)
+                    .sel(name=nodes)
+                    .to_pandas()
+                    .reindex(index=n.snapshots)
                 )
+            else:
+                ptes_supplemental_heating_required = 1
 
-                energy_to_power_ratio_water_pit = costs.at[
-                    "central water pit storage", "energy to power ratio"
+            n.add(
+                "Link",
+                nodes,
+                suffix=f" {heat_system} water pits discharger",
+                bus0=nodes + f" {heat_system} water pits",
+                bus1=nodes + f" {heat_system} heat",
+                carrier=f"{heat_system} water pits discharger",
+                efficiency=costs.at[
+                    "central water pit discharger",
+                    "efficiency",
                 ]
+                * ptes_supplemental_heating_required,
+                p_nom_extendable=True,
+                lifetime=costs.at["central water pit storage", "lifetime"],
+            )
+            n.links.loc[
+                nodes + f" {heat_system} water pits charger",
+                "energy to power ratio",
+            ] = energy_to_power_ratio_water_pit
 
-                n.add(
-                    "Link",
-                    nodes,
-                    suffix=f" {heat_system} water pits charger",
-                    bus0=nodes + f" {heat_system} heat",
-                    bus1=nodes + f" {heat_system} water pits",
-                    efficiency=costs.at[
-                        "central water pit charger",
-                        "efficiency",
-                    ],
-                    carrier=f"{heat_system} water pits charger",
-                    p_nom_extendable=True,
-                    lifetime=costs.at["central water pit storage", "lifetime"],
-                    marginal_cost=costs.at[
-                        "central water pit charger", "marginal_cost"
-                    ],
+            if options["district_heating"]["ptes"]["dynamic_capacity"]:
+                # Load pre-calculated e_max_pu profiles
+                e_max_pu_data = xr.open_dataarray(ptes_e_max_pu_file)
+                e_max_pu = (
+                    e_max_pu_data.sel(name=nodes).to_pandas().reindex(index=n.snapshots)
                 )
+            else:
+                e_max_pu = 1
 
-                if options["district_heating"]["ptes"]["supplemental_heating"][
-                    "enable"
-                ]:
-                    ptes_supplemental_heating_required = (
-                        xr.open_dataarray(ptes_direct_utilisation_profile)
-                        .sel(name=nodes)
-                        .to_pandas()
-                        .reindex(index=n.snapshots)
-                    )
-                else:
-                    ptes_supplemental_heating_required = 1
-
-                n.add(
-                    "Link",
-                    nodes,
-                    suffix=f" {heat_system} water pits discharger",
-                    bus0=nodes + f" {heat_system} water pits",
-                    bus1=nodes + f" {heat_system} heat",
-                    carrier=f"{heat_system} water pits discharger",
-                    efficiency=costs.at[
-                        "central water pit discharger",
-                        "efficiency",
-                    ]
-                    * ptes_supplemental_heating_required,
-                    p_nom_extendable=True,
-                    lifetime=costs.at["central water pit storage", "lifetime"],
-                )
-                n.links.loc[
-                    nodes + f" {heat_system} water pits charger",
-                    "energy to power ratio",
-                ] = energy_to_power_ratio_water_pit
-
-                if options["district_heating"]["ptes"]["dynamic_capacity"]:
-                    # Load pre-calculated e_max_pu profiles
-                    e_max_pu_data = xr.open_dataarray(ptes_e_max_pu_file)
-                    e_max_pu = (
-                        e_max_pu_data.sel(name=nodes)
-                        .to_pandas()
-                        .reindex(index=n.snapshots)
-                    )
-                else:
-                    e_max_pu = 1
-
-                n.add(
-                    "Store",
-                    nodes,
-                    suffix=f" {heat_system} water pits",
-                    bus=nodes + f" {heat_system} water pits",
-                    e_cyclic=True,
-                    e_nom_extendable=True,
-                    e_max_pu=e_max_pu,
-                    carrier=f"{heat_system} water pits",
-                    standing_loss=costs.at[
-                        "central water pit storage", "standing_losses"
-                    ]
-                    / 100,  # convert %/hour into unit/hour
-                    capital_cost=costs.at["central water pit storage", "capital_cost"],
-                    lifetime=costs.at["central water pit storage", "lifetime"],
-                )
+            n.add(
+                "Store",
+                nodes,
+                suffix=f" {heat_system} water pits",
+                bus=nodes + f" {heat_system} water pits",
+                e_cyclic=True,
+                e_nom_extendable=True,
+                e_max_pu=e_max_pu,
+                carrier=f"{heat_system} water pits",
+                standing_loss=costs.at["central water pit storage", "standing_losses"]
+                / 100,  # convert %/hour into unit/hour
+                capital_cost=costs.at["central water pit storage", "capital_cost"],
+                lifetime=costs.at["central water pit storage", "lifetime"],
+            )
 
         if enable_ates and heat_system == HeatSystem.URBAN_CENTRAL:
             n.add("Carrier", f"{heat_system} aquifer thermal energy storage")
@@ -3369,7 +3658,7 @@ def add_heat(
             )
 
         ## Add heat pumps
-        for heat_source in params.heat_pump_sources[heat_system.system_type.value]:
+        for heat_source in options["heat_pump_sources"][heat_system.system_type.value]:
             costs_name_heat_pump = heat_system.heat_pump_costs_name(heat_source)
 
             cop_heat_pump = (
@@ -3381,16 +3670,22 @@ def add_heat(
                 .to_pandas()
                 .reindex(index=n.snapshots)
                 if options["time_dep_hp_cop"]
-                else costs.loc[[costs_name_heat_pump], ["efficiency"]]
+                else pd.Series(
+                    costs.at[costs_name_heat_pump, "efficiency"], index=nodes
+                )
             )
 
-            if heat_source in params.limited_heat_sources:
+            if heat_source in options["district_heating"]["limited_heat_sources"]:
                 # get potential
                 p_max_source = pd.read_csv(
                     heat_source_profile_files[heat_source],
                     index_col=0,
                     parse_dates=True,
-                ).squeeze()[nodes]
+                )
+                # static potentials are indexed by node, profiles by snapshot
+                if p_max_source.index.isin(nodes).any():
+                    p_max_source = p_max_source.iloc[:, 0]
+                p_max_source = p_max_source[nodes]
 
                 # if only dimension is nodes, convert series to dataframe with columns as nodes and index as snapshots
                 if p_max_source.ndim == 1:
@@ -3460,21 +3755,22 @@ def add_heat(
                     bus1=nodes,
                     bus2=nodes + f" {heat_carrier}",
                     carrier=f"{heat_system} {heat_source} heat pump",
-                    efficiency=(1 / cop_heat_pump.clip(lower=0.001)).squeeze(),
-                    efficiency2=(1 - (1 / cop_heat_pump.clip(lower=0.001))).squeeze(),
+                    efficiency=(1 / cop_heat_pump.clip(lower=0.001)),
+                    efficiency2=(1 - (1 / cop_heat_pump.clip(lower=0.001))),
                     capital_cost=costs.at[costs_name_heat_pump, "capital_cost"]
                     * overdim_factor,
                     onight_cost=costs.at[costs_name_heat_pump, "investment"]
                     * overdim_factor,
                     p_nom_extendable=True,
-                    p_min_pu=(
-                        -cop_heat_pump / cop_heat_pump.clip(lower=0.001)
-                    ).squeeze(),
+                    p_min_pu=(-cop_heat_pump / cop_heat_pump.clip(lower=0.001)),
                     p_max_pu=0,
                     lifetime=costs.at[costs_name_heat_pump, "lifetime"],
                 )
 
-                if heat_source in params.direct_utilisation_heat_sources:
+                if (
+                    heat_source
+                    in options["district_heating"]["direct_utilisation_heat_sources"]
+                ):
                     # 1 if source temperature exceeds forward temperature, 0 otherwise:
                     efficiency_direct_utilisation = (
                         direct_heat_profile.sel(
@@ -3493,7 +3789,7 @@ def add_heat(
                         bus1=nodes + f" {heat_system} heat",
                         efficiency=efficiency_direct_utilisation,
                         carrier=f"{heat_system} {heat_source} heat direct utilisation",
-                        p_nom_extendable=True,
+                        p_nom=np.inf,
                     )
 
             if (
@@ -3509,7 +3805,9 @@ def add_heat(
                 )
 
             if (
-                heat_source in params.temperature_limited_stores
+                enable_ptes
+                and heat_source
+                in options["district_heating"]["temperature_limited_stores"]
                 and options["district_heating"]["ptes"]["supplemental_heating"][
                     "enable"
                 ]
@@ -3525,16 +3823,14 @@ def add_heat(
                     bus1=nodes,
                     bus2=nodes + f" {heat_system} water pits",
                     carrier=f"{heat_system} {heat_source} heat pump",
-                    efficiency=(1 / (cop_heat_pump - 1).clip(lower=0.001)).squeeze(),
-                    efficiency2=(1 - 1 / cop_heat_pump.clip(lower=0.001)).squeeze(),
+                    efficiency=(1 / (cop_heat_pump - 1).clip(lower=0.001)),
+                    efficiency2=(1 - 1 / cop_heat_pump.clip(lower=0.001)),
                     capital_cost=costs.at[costs_name_heat_pump, "capital_cost"]
                     * overdim_factor,
                     onight_cost=costs.at[costs_name_heat_pump, "investment"]
                     * overdim_factor,
                     p_nom_extendable=True,
-                    p_min_pu=(
-                        -cop_heat_pump / cop_heat_pump.clip(lower=0.001)
-                    ).squeeze(),
+                    p_min_pu=(-cop_heat_pump / cop_heat_pump.clip(lower=0.001)),
                     p_max_pu=0,
                     lifetime=costs.at[costs_name_heat_pump, "lifetime"],
                 )
@@ -3547,14 +3843,12 @@ def add_heat(
                     bus0=nodes + f" {heat_system} heat",
                     bus1=nodes,
                     carrier=f"{heat_system} {heat_source} heat pump",
-                    efficiency=(1 / cop_heat_pump.clip(lower=0.001)).squeeze(),
+                    efficiency=(1 / cop_heat_pump.clip(lower=0.001)),
                     capital_cost=costs.at[costs_name_heat_pump, "capital_cost"]
                     * overdim_factor,
                     onight_cost=costs.at[costs_name_heat_pump, "investment"]
                     * overdim_factor,
-                    p_min_pu=(
-                        -cop_heat_pump / cop_heat_pump.clip(lower=0.001)
-                    ).squeeze(),
+                    p_min_pu=(-cop_heat_pump / cop_heat_pump.clip(lower=0.001)),
                     p_max_pu=0,
                     p_nom_extendable=True,
                     lifetime=costs.at[costs_name_heat_pump, "lifetime"],
@@ -3652,6 +3946,9 @@ def add_heat(
                     efficiency3=costs.at[fuel, "CO2 intensity"],
                     lifetime=costs.at["central gas CHP", "lifetime"],
                 )
+
+                if fuel not in options["chp"]["fuel_cc"]:
+                    continue
 
                 n.add(
                     "Link",
@@ -3840,7 +4137,7 @@ def add_methanol(
     costs: pd.DataFrame,
     options: dict,
     spatial: SimpleNamespace,
-    pop_layout: pd.DataFrame,
+    cf_industry: dict,
 ) -> None:
     """
     Add methanol-related components to the network.
@@ -3863,8 +4160,8 @@ def add_methanol(
         - biomass: bool indicating if biomass technologies are enabled
     spatial : SimpleNamespace
         Spatial resolution and location-specific parameters for component placement
-    pop_layout : pd.DataFrame
-        Population data per node used for methanol power plant placement
+    cf_industry : dict
+        Industry configuration, used for methanol-to-olefins/aromatics
 
     Returns
     -------
@@ -3906,7 +4203,6 @@ def add_methanol(
         add_methanol_to_power(
             n=n,
             costs=costs,
-            pop_layout=pop_layout,
             spatial=spatial,
             options=options,
             types=methanol_options["methanol_to_power"],
@@ -3918,23 +4214,74 @@ def add_methanol(
     if methanol_options["methanol_reforming_cc"]:
         add_methanol_reforming_cc(n=n, costs=costs, spatial=spatial, options=options)
 
+    if methanol_options["meoh_to_oa"]:
+        add_meoh_to_oa(n=n, costs=costs, spatial=spatial, cf_industry=cf_industry)
+
+
+def add_biomass_transport(
+    n: pypsa.Network,
+    transport_corridors: pd.DataFrame,
+    transport_costs_file: str,
+    bus_suffix: str = " solid biomass",
+    carrier: str = "solid biomass transport",
+    prefix: str = "biomass transport ",
+) -> None:
+    """
+    Add links for the road transport of solid biomass or waste between regions.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        The PyPSA network container object
+    transport_corridors : pd.DataFrame
+        Candidate corridors from `read_transport_corridors`.
+    transport_costs_file : str
+        Path to CSV file containing biomass transport costs per country.
+    bus_suffix : str
+        Suffix of the buses to connect.
+    carrier : str
+        Carrier of the transport links.
+    prefix : str
+        Prefix of the transport link names.
+    """
+    transport_costs = pd.read_csv(transport_costs_file, index_col=0).squeeze()
+    reverse = transport_corridors.rename(columns={"bus0": "bus1", "bus1": "bus0"})
+    reverse.index = reverse.bus0 + " -> " + reverse.bus1
+    transport = pd.concat([transport_corridors, reverse]).add_prefix(prefix, axis=0)
+
+    bus0_costs = transport.bus0.apply(lambda x: transport_costs[x[:2]])
+    bus1_costs = transport.bus1.apply(lambda x: transport_costs[x[:2]])
+    costs_per_km = pd.concat([bus0_costs, bus1_costs], axis=1).mean(axis=1)
+
+    n.add(
+        "Link",
+        transport.index,
+        bus0=transport.bus0 + bus_suffix,
+        bus1=transport.bus1 + bus_suffix,
+        p_nom_extendable=False,
+        p_nom=5e4,
+        length=transport.length.values,
+        marginal_cost=costs_per_km * transport.length.values,
+        carrier=carrier,
+    )
+
 
 def add_biomass(
-    n,
-    costs,
-    options,
-    spatial,
-    cf_industry,
-    pop_layout,
-    biomass_potentials_file,
-    biomass_transport_costs_file=None,
-    nyears=1,
-):
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    options: dict,
+    spatial: SimpleNamespace,
+    cf_industry: dict,
+    biomass_potentials_file: str,
+    biomass_transport_costs_file: str | None = None,
+    transport_corridors: pd.DataFrame | None = None,
+    nyears: float = 1,
+) -> None:
     """
     Add biomass-related components to the PyPSA network.
 
     This function adds various biomass-related components including biogas,
-    solid biomass, municipal solid waste, biomass transport, and different
+    solid biomass, biomass transport, and different
     biomass conversion technologies (CHP, boilers, BtL, BioSNG, etc.).
 
     Parameters
@@ -3948,20 +4295,20 @@ def add_biomass(
         - gas_network : bool
         - biomass_transport : bool
         - biomass_spatial : bool
-        - municipal_solid_waste : bool
         - biomass_to_liquid : bool
         - etc.
     spatial : object
         Object containing spatial information about different carriers (gas, biomass, etc.)
     cf_industry : dict
         Dictionary containing industrial sector configuration
-    pop_layout : pd.DataFrame
-        DataFrame containing population layout information
     biomass_potentials_file : str
         Path to CSV file containing biomass potentials data
     biomass_transport_costs_file : str, optional
         Path to CSV file containing biomass transport costs data.
         Required if biomass_transport or biomass_spatial options are True.
+    transport_corridors : pd.DataFrame, optional
+        Candidate corridors from `read_transport_corridors`, used in both
+        directions. Required if the biomass_transport option is True.
     nyears : float
         Number of years for which to scale the biomass potentials.
 
@@ -3976,7 +4323,6 @@ def add_biomass(
     The function adds various types of biomass-related components depending
     on the options provided, including:
     - Biogas and solid biomass generators
-    - Municipal solid waste if enabled
     - Biomass transport infrastructure
     - Biomass conversion technologies (CHP, boilers, BtL, BioSNG)
     - Carbon capture options for different processes
@@ -4003,13 +4349,10 @@ def add_biomass(
             "unsustainable biogas"
         ].sum()
 
-    if options.get("biomass_spatial", options["biomass_transport"]):
+    if options["biomass_spatial"]:
         solid_biomass_potentials_spatial = biomass_potentials["solid biomass"].rename(
             index=lambda x: x + " solid biomass"
         )
-        msw_biomass_potentials_spatial = biomass_potentials[
-            "municipal solid waste"
-        ].rename(index=lambda x: x + " municipal solid waste")
         unsustainable_solid_biomass_potentials_spatial = biomass_potentials[
             "unsustainable solid biomass"
         ].rename(index=lambda x: x + " unsustainable solid biomass")
@@ -4019,9 +4362,6 @@ def add_biomass(
 
     else:
         solid_biomass_potentials_spatial = biomass_potentials["solid biomass"].sum()
-        msw_biomass_potentials_spatial = biomass_potentials[
-            "municipal solid waste"
-        ].sum()
         unsustainable_solid_biomass_potentials_spatial = biomass_potentials[
             "unsustainable solid biomass"
         ].sum()
@@ -4031,39 +4371,6 @@ def add_biomass(
 
     n.add("Carrier", "biogas")
     n.add("Carrier", "solid biomass")
-
-    if (
-        options["municipal_solid_waste"]
-        and not options["industry"]
-        and not (cf_industry["waste_to_energy"] or cf_industry["waste_to_energy_cc"])
-    ):
-        logger.warning(
-            "Flag municipal_solid_waste can be only used with industry "
-            "sector waste to energy."
-            "Setting municipal_solid_waste=False."
-        )
-        options["municipal_solid_waste"] = False
-
-    if options["municipal_solid_waste"]:
-        n.add("Carrier", "municipal solid waste")
-
-        n.add(
-            "Bus",
-            spatial.msw.nodes,
-            location=spatial.msw.locations,
-            carrier="municipal solid waste",
-        )
-
-        n.add(
-            "Generator",
-            spatial.msw.nodes,
-            bus=spatial.msw.nodes,
-            carrier="municipal solid waste",
-            p_nom=msw_biomass_potentials_spatial,
-            marginal_cost=0,  # costs.at["municipal solid waste", "fuel"],
-            e_sum_min=msw_biomass_potentials_spatial,
-            e_sum_max=msw_biomass_potentials_spatial,
-        )
 
     n.add(
         "Bus",
@@ -4103,7 +4410,7 @@ def add_biomass(
         e_sum_max=solid_biomass_potentials_spatial,
     )
 
-    if options["solid_biomass_import"].get("enable", False):
+    if options["solid_biomass_import"]["enable"]:
         biomass_import_price = options["solid_biomass_import"]["price"]
         # convert TWh in MWh
         biomass_import_max_amount = (
@@ -4150,7 +4457,7 @@ def add_biomass(
             efficiency=1.0,
             efficiency2=biomass_import_upstream_emissions
             * costs.at["solid biomass", "CO2 intensity"],
-            p_nom_extendable=True,
+            p_nom=np.inf,
         )
 
     if biomass_potentials.filter(like="unsustainable").sum().sum() > 0:
@@ -4208,6 +4515,23 @@ def add_biomass(
             cf_industry=cf_industry,
         )
 
+        upstream_emissions = 0.0
+        if options["unsustainable_biomass_upstream_emissions"]:
+            emissions = biomass_potentials[
+                "unsustainable bioliquids upstream emissions"
+            ]
+            if options["biomass_spatial"]:
+                emissions = emissions.rename(
+                    index=lambda x: x + " unsustainable bioliquids"
+                )
+            else:
+                emissions = emissions.sum()
+            upstream_emissions = (
+                emissions / unsustainable_liquid_biofuel_potentials_spatial
+            )
+            if isinstance(upstream_emissions, pd.Series):
+                upstream_emissions = upstream_emissions.fillna(0)
+
         n.add(
             "Link",
             spatial.biomass.bioliquids,
@@ -4216,7 +4540,7 @@ def add_biomass(
             bus2="co2 atmosphere",
             carrier="unsustainable bioliquids",
             efficiency=1,
-            efficiency2=-costs.at["oil", "CO2 intensity"],
+            efficiency2=-costs.at["oil", "CO2 intensity"] + upstream_emissions,
             p_nom=unsustainable_liquid_biofuel_potentials_spatial,
             marginal_cost=costs.at["BtL", "VOM"],
         )
@@ -4276,46 +4600,7 @@ def add_biomass(
         )
 
     if options["biomass_transport"]:
-        # add biomass transport
-        transport_costs = pd.read_csv(biomass_transport_costs_file, index_col=0)
-        transport_costs = transport_costs.squeeze()
-        biomass_transport = create_network_topology(
-            n, "biomass transport ", carriers=[""], bidirectional=False
-        )
-
-        # costs
-        bus0_costs = biomass_transport.bus0.apply(lambda x: transport_costs[x[:2]])
-        bus1_costs = biomass_transport.bus1.apply(lambda x: transport_costs[x[:2]])
-        biomass_transport["costs"] = pd.concat([bus0_costs, bus1_costs], axis=1).mean(
-            axis=1
-        )
-
-        n.add(
-            "Link",
-            biomass_transport.index,
-            bus0=biomass_transport.bus0 + " solid biomass",
-            bus1=biomass_transport.bus1 + " solid biomass",
-            p_nom_extendable=False,
-            p_nom=5e4,
-            length=biomass_transport.length.values,
-            marginal_cost=biomass_transport.costs * biomass_transport.length.values,
-            carrier="solid biomass transport",
-        )
-
-        if options["municipal_solid_waste"]:
-            n.add(
-                "Link",
-                biomass_transport.index + " municipal solid waste",
-                bus0=biomass_transport.bus0.values + " municipal solid waste",
-                bus1=biomass_transport.bus1.values + " municipal solid waste",
-                p_nom_extendable=False,
-                p_nom=5e4,
-                length=biomass_transport.length.values,
-                marginal_cost=(
-                    biomass_transport.costs * biomass_transport.length
-                ).values,
-                carrier="municipal solid waste transport",
-            )
+        add_biomass_transport(n, transport_corridors, biomass_transport_costs_file)
 
     elif options["biomass_spatial"]:
         # add artificial biomass generators at nodes which include transport costs
@@ -4355,7 +4640,11 @@ def add_biomass(
                 marginal_cost=costs.at["fuelwood", "fuel"]
                 + bus_transport_costs.rename(
                     dict(
-                        zip(spatial.biomass.nodes, spatial.biomass.nodes_unsustainable)
+                        zip(
+                            spatial.biomass.nodes,
+                            spatial.biomass.nodes_unsustainable,
+                            strict=True,
+                        )
                     )
                 )
                 * average_distance,
@@ -4371,33 +4660,6 @@ def add_biomass(
                 carrier_attribute="unsustainable solid biomass",
                 sense="==",
                 constant=biomass_potentials["unsustainable solid biomass"].sum(),
-                type="operational_limit",
-            )
-
-        if options["municipal_solid_waste"]:
-            # Add municipal solid waste
-            n.add(
-                "Generator",
-                spatial.msw.nodes,
-                suffix=" transported",
-                bus=spatial.msw.nodes,
-                carrier="municipal solid waste",
-                p_nom=10000,
-                marginal_cost=0  # costs.at["municipal solid waste", "fuel"]
-                + bus_transport_costs.rename(
-                    dict(zip(spatial.biomass.nodes, spatial.msw.nodes))
-                )
-                * average_distance,
-            )
-            n.generators.loc[
-                n.generators.carrier == "municipal solid waste", "e_sum_min"
-            ] = 0
-            n.add(
-                "GlobalConstraint",
-                "msw limit",
-                carrier_attribute="municipal solid waste",
-                sense="==",
-                constant=biomass_potentials["municipal solid waste"].sum(),
                 type="operational_limit",
             )
 
@@ -4429,43 +4691,44 @@ def add_biomass(
             lifetime=costs.at[key, "lifetime"],
         )
 
-        n.add(
-            "Link",
-            urban_central + " urban central solid biomass CHP CC",
-            bus0=spatial.biomass.df.loc[urban_central, "nodes"].values,
-            bus1=urban_central,
-            bus2=urban_central + " urban central heat",
-            bus3="co2 atmosphere",
-            bus4=spatial.co2.df.loc[urban_central, "nodes"].values,
-            carrier="urban central solid biomass CHP CC",
-            p_nom_extendable=True,
-            capital_cost=costs.at[key + " CC", "capital_cost"]
-            * costs.at[key + " CC", "efficiency"]
-            + costs.at["biomass CHP capture", "capital_cost"]
-            * costs.at["solid biomass", "CO2 intensity"],
-            onight_cost=costs.at[key + " CC", "investment"]
-            * costs.at[key + " CC", "efficiency"]
-            + costs.at["biomass CHP capture", "investment"]
-            * costs.at["solid biomass", "CO2 intensity"],
-            marginal_cost=costs.at[key + " CC", "efficiency"]
-            * costs.at[key + " CC", "VOM"],  # NB: VOM is per MWel
-            efficiency=costs.at[key + " CC", "efficiency"]
-            - costs.at["solid biomass", "CO2 intensity"]
-            * (
-                costs.at["biomass CHP capture", "electricity-input"]
-                + costs.at["biomass CHP capture", "compression-electricity-input"]
-            ),
-            efficiency2=costs.at[key + " CC", "efficiency-heat"],
-            efficiency3=-costs.at["solid biomass", "CO2 intensity"]
-            * costs.at["biomass CHP capture", "capture_rate"],
-            efficiency4=costs.at["solid biomass", "CO2 intensity"]
-            * costs.at["biomass CHP capture", "capture_rate"],
-            lifetime=costs.at[key + " CC", "lifetime"],
-        )
+        if "solid biomass" in options["chp"]["fuel_cc"]:
+            n.add(
+                "Link",
+                urban_central + " urban central solid biomass CHP CC",
+                bus0=spatial.biomass.df.loc[urban_central, "nodes"].values,
+                bus1=urban_central,
+                bus2=urban_central + " urban central heat",
+                bus3="co2 atmosphere",
+                bus4=spatial.co2.df.loc[urban_central, "nodes"].values,
+                carrier="urban central solid biomass CHP CC",
+                p_nom_extendable=True,
+                capital_cost=costs.at[key + " CC", "capital_cost"]
+                * costs.at[key + " CC", "efficiency"]
+                + costs.at["biomass CHP capture", "capital_cost"]
+                * costs.at["solid biomass", "CO2 intensity"],
+                onight_cost=costs.at[key + " CC", "investment"]
+                * costs.at[key + " CC", "efficiency"]
+                + costs.at["biomass CHP capture", "investment"]
+                * costs.at["solid biomass", "CO2 intensity"],
+                marginal_cost=costs.at[key + " CC", "efficiency"]
+                * costs.at[key + " CC", "VOM"],  # NB: VOM is per MWel
+                efficiency=costs.at[key + " CC", "efficiency"]
+                - costs.at["solid biomass", "CO2 intensity"]
+                * (
+                    costs.at["biomass CHP capture", "electricity-input"]
+                    + costs.at["biomass CHP capture", "compression-electricity-input"]
+                ),
+                efficiency2=costs.at[key + " CC", "efficiency-heat"],
+                efficiency3=-costs.at["solid biomass", "CO2 intensity"]
+                * costs.at["biomass CHP capture", "capture_rate"],
+                efficiency4=costs.at["solid biomass", "CO2 intensity"]
+                * costs.at["biomass CHP capture", "capture_rate"],
+                lifetime=costs.at[key + " CC", "lifetime"],
+            )
 
     if options["biomass_boiler"]:
         # TODO: Add surcharge for pellets
-        nodes = pop_layout.index
+        nodes = spatial.nodes
         for name in [
             "residential rural",
             "services rural",
@@ -4684,17 +4947,411 @@ def add_biomass(
         )
 
 
+def add_industry_heat(
+    n: pypsa.Network,
+    nodes: pd.Index,
+    demand: pd.DataFrame,
+    costs: pd.DataFrame,
+    options: dict,
+    cf_industry: dict,
+    spatial: SimpleNamespace,
+) -> None:
+    """
+    Add industry process heat demand above 100 °C and its supply options.
+
+    Each temperature band has one bus per node with a constant load. Steam
+    at 100-200 °C comes from boilers or heat pumps, higher temperatures from
+    direct firing. Solid biomass and gas are also offered with carbon capture,
+    which takes its heat from the plant and its electricity from the grid.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        The PyPSA network container object
+    nodes : pd.Index
+        Nodes of the network
+    demand : pd.DataFrame
+        Heat demand (MW) with nodes as index and temperature bands as columns
+    costs : pd.DataFrame
+        Technology cost assumptions
+    options : dict
+        Sector options with `industry_heat` and `cc_capital_cost_factor`
+    cf_industry : dict
+        Industry options with `solid_biomass_for_industry_cc` and
+        `gas_for_industry_cc`
+    spatial : SimpleNamespace
+        Spatial resolution of the carriers
+    """
+    logger.info("Add endogenous industry process heat supply")
+
+    cf = options["industry_heat"]
+    capture = "biomass CHP capture"
+    # input bus, technology for steam, technology for higher temperatures
+    supply = {
+        "solid biomass": (
+            spatial.biomass.nodes,
+            "solid biomass boiler steam",
+            "direct firing solid fuels",
+        ),
+        "gas": (spatial.gas.nodes, "gas boiler steam", "direct firing gas"),
+        "hydrogen": (nodes + " H2", "gas boiler steam", "direct firing gas"),
+        "heat pump": (nodes, "industrial heat pump high temperature", None),
+        "electric boiler": (nodes, "electric boiler steam", None),
+    }
+    with_cc = {
+        "solid biomass": cf_industry["solid_biomass_for_industry_cc"],
+        "gas": cf_industry["gas_for_industry_cc"],
+    }
+
+    for band, techs in cf["technologies"].items():
+        carrier = f"{band} industry"
+        bus = nodes + " " + carrier
+        p_set = demand.loc[nodes, band].values
+
+        n.add("Bus", bus, location=nodes, carrier=carrier, unit="MWh_th")
+        n.add("Load", bus, bus=bus, carrier=carrier, p_set=p_set)
+
+        for tech in techs:
+            bus0, steam, firing = supply[tech]
+            key = steam if band == "heat100-200" else firing
+            name = f"{carrier} {tech}"
+            # TODO: placeholder until costs of hydrogen firing are available
+            cost_factor = 10 if tech == "hydrogen" else 1
+            link = dict(
+                bus0=bus0,
+                bus1=bus,
+                efficiency=costs.at[key, "efficiency"],
+                capital_cost=cost_factor
+                * costs.at[key, "capital_cost"]
+                * costs.at[key, "efficiency"],
+                marginal_cost=cost_factor
+                * costs.at[key, "VOM"]
+                * costs.at[key, "efficiency"],
+                lifetime=costs.at[key, "lifetime"],
+                p_nom_extendable=True,
+                p_min_pu=cf["min_part_load"],
+            )
+            if key == "direct firing solid fuels":
+                link["marginal_cost"] += costs.at["biomass boiler", "pelletizing cost"]
+            if tech == "gas":
+                link |= dict(
+                    bus2="co2 atmosphere", efficiency2=costs.at["gas", "CO2 intensity"]
+                )
+            n.add("Link", nodes, suffix=f" {name}", carrier=name, **link)
+
+            if not with_cc.get(tech, False):
+                continue
+
+            co2 = costs.at[tech, "CO2 intensity"]
+            captured = co2 * costs.at[capture, "capture_rate"]
+            electricity = (
+                costs.at[capture, "electricity-input"]
+                + costs.at[capture, "compression-electricity-input"]
+            )
+            link |= dict(
+                bus2="co2 atmosphere",
+                bus3=spatial.co2.nodes,
+                bus4=nodes,
+                efficiency=link["efficiency"]
+                - captured * costs.at[capture, "heat-input"],
+                efficiency2=link.get("efficiency2", 0.0) - captured,
+                efficiency3=captured,
+                efficiency4=-captured * electricity,
+                capital_cost=link["capital_cost"]
+                + costs.at[capture, "capital_cost"]
+                * co2
+                * options["cc_capital_cost_factor"][tech.removeprefix("solid ")],
+            )
+            n.add("Link", nodes, suffix=f" {name} CC", carrier=f"{name} CC", **link)
+
+
+def plastic_waste_co2_per_naphtha(
+    industrial_demand: pd.DataFrame,
+    costs: pd.DataFrame,
+    cf_industry: dict,
+    current_horizon: int,
+) -> float:
+    """
+    Return the CO2 from plastic waste per naphtha for industry in tCO2/MWh.
+
+    Carbon in naphtha that is neither a process emission of the steam cracker
+    nor sequestered is released when the plastic waste is incinerated.
+    """
+    process_co2_per_naphtha = (
+        industrial_demand["process emission from feedstock"].sum()
+        / industrial_demand["naphtha"].sum()
+    )
+    non_sequestered = 1 - get(
+        cf_industry["HVC_environment_sequestration_fraction"],
+        current_horizon,
+    )
+    return non_sequestered * (
+        costs.at["oil", "CO2 intensity"] - process_co2_per_naphtha
+    )
+
+
+def add_waste(
+    n: pypsa.Network,
+    costs: pd.DataFrame,
+    options: dict,
+    cf_industry: dict,
+    spatial: SimpleNamespace,
+    pop_layout: pd.DataFrame,
+    current_horizon: int,
+    industrial_demand_file: str,
+    biomass_potentials_file: str,
+    biomass_transport_costs_file: str | None = None,
+    transport_corridors: pd.DataFrame | None = None,
+    nyears: float = 1,
+) -> None:
+    """
+    Add plastic waste, municipal solid waste and waste-to-energy plants.
+
+    Plastic waste is the share of the high-value chemicals (HVC) produced in
+    the year that is not sequestered. It is distributed by population and must
+    be incinerated, in waste CHP plants or without energy recovery. Municipal
+    solid waste is biogenic. It enters the same bus with a CO2 credit that
+    cancels its emissions when it is incinerated.
+
+    Parameters
+    ----------
+    n : pypsa.Network
+        The PyPSA network container object
+    costs : pd.DataFrame
+        DataFrame containing technology cost assumptions
+    options : dict
+        Dictionary of sector configuration options including the keys
+        `waste_spatial`, `municipal_solid_waste`, `biomass_transport`,
+        `HVC_demand_factor` and `cc_fraction`.
+    cf_industry : dict
+        Dictionary of industry configuration options including the keys
+        `waste_to_energy`, `waste_to_energy_cc` and
+        `HVC_environment_sequestration_fraction`.
+    spatial : SimpleNamespace
+        Object containing spatial information about different carriers
+    pop_layout : pd.DataFrame
+        DataFrame containing population layout information
+    current_horizon : int
+        Planning horizon
+    industrial_demand_file : str
+        Path to CSV file containing the industrial demand per node
+    biomass_potentials_file : str
+        Path to CSV file containing the municipal solid waste potentials
+    biomass_transport_costs_file : str, optional
+        Path to CSV file containing biomass transport costs data.
+        Required if the `waste_spatial` and `biomass_transport` options are True.
+    transport_corridors : pd.DataFrame, optional
+        Candidate corridors from `read_transport_corridors`.
+        Required if the `waste_spatial` and `biomass_transport` options are True.
+    nyears : float
+        Number of years for which to scale the potentials.
+    """
+    nodes = spatial.nodes
+    co2_intensity = costs.at["oil", "CO2 intensity"]
+
+    # industrial demand in TWh/a and MtCO2/a
+    industrial_demand = pd.read_csv(industrial_demand_file, index_col=0).loc[nodes]
+    naphtha = options["HVC_demand_factor"] * industrial_demand["naphtha"].sum()
+    co2_per_naphtha = plastic_waste_co2_per_naphtha(
+        industrial_demand, costs, cf_industry, current_horizon
+    )
+
+    # potentials in MWh
+    potentials = pd.DataFrame(index=nodes)
+    potentials["HVC"] = (naphtha * 1e6 * nyears * co2_per_naphtha / co2_intensity) * (
+        pop_layout.total / pop_layout.total.sum()
+    )
+    biomass_potentials = pd.read_csv(biomass_potentials_file, index_col=0) * nyears
+    potentials["MSW"] = biomass_potentials["municipal solid waste"]
+    if not options["waste_spatial"]:
+        potentials = potentials.sum().to_frame("EU").T
+
+    n.add("Carrier", "non-sequestered HVC")
+
+    n.add(
+        "Bus",
+        spatial.waste.nodes,
+        location=spatial.waste.locations,
+        carrier="non-sequestered HVC",
+        unit="MWh_LHV",
+    )
+
+    n.add(
+        "Generator",
+        spatial.waste.nodes,
+        bus=spatial.waste.nodes,
+        carrier="non-sequestered HVC",
+        p_nom=potentials["HVC"].values,
+        e_sum_min=potentials["HVC"].values,
+        e_sum_max=potentials["HVC"].values,
+    )
+
+    n.add(
+        "Link",
+        spatial.waste.locations,
+        suffix=" HVC to air",
+        bus0=spatial.waste.nodes,
+        bus1="co2 atmosphere",
+        carrier="HVC to air",
+        p_nom=np.inf,
+        efficiency=co2_intensity,
+    )
+
+    if options["municipal_solid_waste"]:
+        n.add("Carrier", "municipal solid waste")
+
+        n.add(
+            "Bus",
+            spatial.waste.msw,
+            location=spatial.waste.locations,
+            carrier="municipal solid waste",
+        )
+
+        n.add(
+            "Generator",
+            spatial.waste.msw,
+            bus=spatial.waste.msw,
+            carrier="municipal solid waste",
+            p_nom=potentials["MSW"].values,
+            e_sum_min=potentials["MSW"].values,
+            e_sum_max=potentials["MSW"].values,
+        )
+
+        # municipal solid waste is CO2 neutral: the credit cancels the
+        # emissions of its incineration together with the plastic waste
+        n.add(
+            "Link",
+            spatial.waste.msw,
+            bus0=spatial.waste.msw,
+            bus1=spatial.waste.nodes,
+            bus2="co2 atmosphere",
+            carrier="municipal solid waste",
+            p_nom=np.inf,
+            efficiency=1.0,
+            efficiency2=-co2_intensity,
+        )
+
+    urban_central = spatial.nodes + " urban central heat"
+    urban_central = urban_central.where(urban_central.isin(n.buses.index), "")
+
+    if cf_industry["waste_to_energy"]:
+        n.add(
+            "Link",
+            spatial.nodes + " waste CHP",
+            bus0=spatial.waste.nodes,
+            bus1=spatial.nodes,
+            bus2=urban_central,
+            bus3="co2 atmosphere",
+            carrier="waste CHP",
+            p_nom_extendable=True,
+            capital_cost=costs.at["waste CHP", "capital_cost"]
+            * costs.at["waste CHP", "efficiency"],
+            onight_cost=costs.at["waste CHP", "investment"]
+            * costs.at["waste CHP", "efficiency"],
+            marginal_cost=costs.at["waste CHP", "VOM"],
+            efficiency=costs.at["waste CHP", "efficiency"],
+            efficiency2=costs.at["waste CHP", "efficiency-heat"],
+            efficiency3=co2_intensity,
+            lifetime=costs.at["waste CHP", "lifetime"],
+        )
+
+    if cf_industry["waste_to_energy_cc"]:
+        n.add(
+            "Link",
+            spatial.nodes + " waste CHP CC",
+            bus0=spatial.waste.nodes,
+            bus1=spatial.nodes,
+            bus2=urban_central,
+            bus3="co2 atmosphere",
+            bus4=spatial.co2.nodes,
+            carrier="waste CHP CC",
+            p_nom_extendable=True,
+            capital_cost=costs.at["waste CHP CC", "capital_cost"]
+            * costs.at["waste CHP CC", "efficiency"]
+            + costs.at["biomass CHP capture", "capital_cost"] * co2_intensity,
+            onight_cost=costs.at["waste CHP CC", "investment"]
+            * costs.at["waste CHP CC", "efficiency"]
+            + costs.at["biomass CHP capture", "investment"] * co2_intensity,
+            marginal_cost=costs.at["waste CHP CC", "VOM"],
+            efficiency=costs.at["waste CHP CC", "efficiency"],
+            efficiency2=costs.at["waste CHP CC", "efficiency-heat"],
+            efficiency3=co2_intensity * (1 - options["cc_fraction"]),
+            efficiency4=co2_intensity * options["cc_fraction"],
+            lifetime=costs.at["waste CHP CC", "lifetime"],
+        )
+
+    if options["waste_spatial"] and options["biomass_transport"]:
+        add_biomass_transport(
+            n,
+            transport_corridors,
+            biomass_transport_costs_file,
+            bus_suffix=" non-sequestered HVC",
+            carrier="waste transport",
+            prefix="waste transport ",
+        )
+
+
+def cement_kiln_parameters(
+    costs: pd.DataFrame, sector_ratios_file: str, nodes: pd.Index
+) -> dict:
+    """
+    Return the link parameters of cement kilns per node.
+
+    Fuel, electricity and process emissions per tonne of cement are taken from
+    the exogenous sector ratios, so that endogenous cement production is
+    consistent with the exogenous demand. The costs cover the kiln and the
+    grinding of clinker to cement.
+
+    Parameters
+    ----------
+    costs : pd.DataFrame
+        Technology cost assumptions
+    sector_ratios_file : str
+        Path to CSV file with industry sector ratios per country
+    nodes : pd.Index
+        Nodes for which to return the parameters
+
+    Returns
+    -------
+    dict
+        Parameters of links from heat (bus0) to cement (bus1) that consume
+        electricity (bus2) and release process emissions (bus3)
+    """
+    ratios = pd.read_csv(sector_ratios_file, header=[0, 1], index_col=0)
+    ratios = ratios.xs("Cement", level=1, axis=1)[nodes.str[:2]].T
+    fuels = ["coal", "coke", "biomass", "methane", "hydrogen", "naphtha"]
+    heat_input = ratios[fuels].sum(axis=1).values
+
+    kiln, finishing = "cement dry clinker", "cement finishing"
+    clinker_input = costs.at[finishing, "clinker-input"]
+    capital_cost = (
+        costs.at[kiln, "capital_cost"] * clinker_input
+        + costs.at[finishing, "capital_cost"]
+    )
+    marginal_cost = costs.at[kiln, "VOM"] * clinker_input + costs.at[finishing, "VOM"]
+
+    return dict(
+        capital_cost=capital_cost / heat_input,
+        marginal_cost=marginal_cost / heat_input,
+        efficiency=1 / heat_input,
+        efficiency2=-ratios["elec"].values / heat_input,
+        efficiency3=ratios["process emission"].values / heat_input,
+        lifetime=costs.at[kiln, "lifetime"],
+    )
+
+
 def add_industry(
     n: pypsa.Network,
     costs: pd.DataFrame,
     industrial_demand_file: str,
-    pop_layout: pd.DataFrame,
-    pop_weighted_energy_totals: pd.DataFrame,
+    industrial_electricity_profiles_file: str,
     options: dict,
     spatial: SimpleNamespace,
     cf_industry: dict,
-    investment_year: int,
-):
+    current_horizon: int,
+    sector_ratios_file: str | None = None,
+    industrial_production_file: str | None = None,
+) -> None:
     """
     Add industry and their corresponding carrier buses to the network.
 
@@ -4706,10 +5363,9 @@ def add_industry(
         Costs data including carbon capture, fuel costs, etc.
     industrial_demand_file : str
         Path to CSV file containing industrial demand data
-    pop_layout : pd.DataFrame
-        Population layout data with index of nodes
-    pop_weighted_energy_totals : pd.DataFrame
-        Population-weighted energy totals including aviation and navigation data
+    industrial_electricity_profiles_file : str
+        Path to CSV file containing the hourly industrial electricity demand in MW.
+        Only used if `industry: temporal_electricity_industry_load` is enabled.
     options : dict
         Dictionary of configuration options including:
         - biomass_spatial
@@ -4724,8 +5380,12 @@ def add_industry(
         (biomass, gas, oil, methanol, etc.)
     cf_industry : dict
         Industry-specific configuration parameters
-    investment_year : int
+    current_horizon : int
         Year for which investment costs should be considered
+    sector_ratios_file : str, optional
+        Path to CSV file with industry sector ratios, for endogenous cement
+    industrial_production_file : str, optional
+        Path to CSV file with industrial production per node, for endogenous sectors
 
     Returns
     -------
@@ -4772,7 +5432,7 @@ def add_industry(
         cf_industry=cf_industry,
     )
 
-    nodes = pop_layout.index
+    nodes = spatial.nodes
     nhours = n.snapshot_weightings.generators.sum()
     nyears = nhours / 8760
 
@@ -4783,6 +5443,11 @@ def add_industry(
         raise ValueError(
             "Industry demand includes solid biomass, but `sector.biomass` is disabled. "
             "Enable `sector: {biomass: true}` in config."
+        )
+
+    if options["industry_heat"]["enable"]:
+        add_industry_heat(
+            n, nodes, industrial_demand / nhours, costs, options, cf_industry, spatial
         )
 
     n.add(
@@ -4814,39 +5479,40 @@ def add_industry(
         bus0=spatial.biomass.nodes,
         bus1=spatial.biomass.industry,
         carrier="solid biomass for industry",
-        p_nom_extendable=True,
+        p_nom=np.inf,
         efficiency=1.0,
     )
 
-    ele_for_cc = costs.at["solid biomass", "CO2 intensity"] * (
-        costs.at["cement capture", "electricity-input"]
-        + costs.at["cement capture", "compression-electricity-input"]
-    )
+    if cf_industry["solid_biomass_for_industry_cc"]:
+        ele_for_cc = costs.at["solid biomass", "CO2 intensity"] * (
+            costs.at["cement capture", "electricity-input"]
+            + costs.at["cement capture", "compression-electricity-input"]
+        )
 
-    n.add(
-        "Link",
-        spatial.biomass.industry_cc,
-        bus0=spatial.biomass.nodes,
-        bus1=spatial.biomass.industry,
-        bus2="co2 atmosphere",
-        bus3=spatial.co2.nodes,
-        bus4=spatial.biomass.industry.locations,
-        carrier="solid biomass for industry CC",
-        p_nom_extendable=True,
-        capital_cost=costs.at["cement capture", "capital_cost"]
-        * costs.at["solid biomass", "CO2 intensity"]
-        * options["cc_capital_cost_factor"]["biomass"],
-        onight_cost=costs.at["cement capture", "investment"]
-        * costs.at["solid biomass", "CO2 intensity"]
-        * options["cc_capital_cost_factor"]["biomass"],
-        efficiency=0.9,  # TODO: make config option
-        efficiency2=-costs.at["solid biomass", "CO2 intensity"]
-        * costs.at["cement capture", "capture_rate"],
-        efficiency3=costs.at["solid biomass", "CO2 intensity"]
-        * costs.at["cement capture", "capture_rate"],
-        efficiency4=-ele_for_cc,
-        lifetime=costs.at["cement capture", "lifetime"],
-    )
+        n.add(
+            "Link",
+            spatial.biomass.industry_cc,
+            bus0=spatial.biomass.nodes,
+            bus1=spatial.biomass.industry,
+            bus2="co2 atmosphere",
+            bus3=spatial.co2.nodes,
+            bus4=spatial.biomass.industry.locations,
+            carrier="solid biomass for industry CC",
+            p_nom_extendable=True,
+            capital_cost=costs.at["cement capture", "capital_cost"]
+            * costs.at["solid biomass", "CO2 intensity"]
+            * options["cc_capital_cost_factor"]["biomass"],
+            onight_cost=costs.at["cement capture", "investment"]
+            * costs.at["solid biomass", "CO2 intensity"]
+            * options["cc_capital_cost_factor"]["biomass"],
+            efficiency=0.9,  # TODO: make config option
+            efficiency2=-costs.at["solid biomass", "CO2 intensity"]
+            * costs.at["cement capture", "capture_rate"],
+            efficiency3=costs.at["solid biomass", "CO2 intensity"]
+            * costs.at["cement capture", "capture_rate"],
+            efficiency4=-ele_for_cc,
+            lifetime=costs.at["cement capture", "lifetime"],
+        )
 
     n.add(
         "Bus",
@@ -4878,39 +5544,40 @@ def add_industry(
         bus1=spatial.gas.industry,
         bus2="co2 atmosphere",
         carrier="gas for industry",
-        p_nom_extendable=True,
+        p_nom=np.inf,
         efficiency=1.0,
         efficiency2=costs.at["gas", "CO2 intensity"],
     )
 
-    ele_for_cc = costs.at["gas", "CO2 intensity"] * (
-        costs.at["cement capture", "electricity-input"]
-        + costs.at["cement capture", "compression-electricity-input"]
-    )
-    n.add(
-        "Link",
-        spatial.gas.industry_cc,
-        bus0=spatial.gas.nodes,
-        bus1=spatial.gas.industry,
-        bus2="co2 atmosphere",
-        bus3=spatial.co2.nodes,
-        bus4=spatial.gas.industry.locations,
-        carrier="gas for industry CC",
-        p_nom_extendable=True,
-        capital_cost=costs.at["cement capture", "capital_cost"]
-        * options["cc_capital_cost_factor"]["gas"]
-        * costs.at["gas", "CO2 intensity"],
-        onight_cost=costs.at["cement capture", "investment"]
-        * options["cc_capital_cost_factor"]["gas"]
-        * costs.at["gas", "CO2 intensity"],
-        efficiency=0.9,
-        efficiency2=costs.at["gas", "CO2 intensity"]
-        * (1 - costs.at["cement capture", "capture_rate"]),
-        efficiency3=costs.at["gas", "CO2 intensity"]
-        * costs.at["cement capture", "capture_rate"],
-        efficiency4=-ele_for_cc,
-        lifetime=costs.at["cement capture", "lifetime"],
-    )
+    if cf_industry["gas_for_industry_cc"]:
+        ele_for_cc = costs.at["gas", "CO2 intensity"] * (
+            costs.at["cement capture", "electricity-input"]
+            + costs.at["cement capture", "compression-electricity-input"]
+        )
+        n.add(
+            "Link",
+            spatial.gas.industry_cc,
+            bus0=spatial.gas.nodes,
+            bus1=spatial.gas.industry,
+            bus2="co2 atmosphere",
+            bus3=spatial.co2.nodes,
+            bus4=spatial.gas.industry.locations,
+            carrier="gas for industry CC",
+            p_nom_extendable=True,
+            capital_cost=costs.at["cement capture", "capital_cost"]
+            * options["cc_capital_cost_factor"]["gas"]
+            * costs.at["gas", "CO2 intensity"],
+            onight_cost=costs.at["cement capture", "investment"]
+            * options["cc_capital_cost_factor"]["gas"]
+            * costs.at["gas", "CO2 intensity"],
+            efficiency=0.9,
+            efficiency2=costs.at["gas", "CO2 intensity"]
+            * (1 - costs.at["cement capture", "capture_rate"]),
+            efficiency3=costs.at["gas", "CO2 intensity"]
+            * costs.at["cement capture", "capture_rate"],
+            efficiency4=-ele_for_cc,
+            lifetime=costs.at["cement capture", "lifetime"],
+        )
 
     n.add(
         "Load",
@@ -4954,7 +5621,7 @@ def add_industry(
         bus1=spatial.methanol.industry,
         bus2="co2 atmosphere",
         carrier="industry methanol",
-        p_nom_extendable=True,
+        p_nom=np.inf,
         efficiency2=costs.at["methanolisation", "carbondioxide-input"],
     )
 
@@ -4983,7 +5650,7 @@ def add_industry(
     )
 
     if options["oil_boilers"]:
-        nodes = pop_layout.index
+        nodes = spatial.nodes
 
         for heat_system in HeatSystem:
             if not heat_system == HeatSystem.URBAN_CENTRAL:
@@ -5068,6 +5735,21 @@ def add_industry(
         industrial_demand.loc[nodes, "process emission from feedstock"].sum()
         / industrial_demand.loc[nodes, "naphtha"].sum()
     )
+    # without waste-to-energy or cement kilns, plastic waste is incinerated
+    # without energy recovery
+    waste_emissions = {}
+    if not (
+        cf_industry["waste_to_energy"]
+        or cf_industry["waste_to_energy_cc"]
+        or "cement" in options["endogenous_sectors"]
+    ):
+        waste_emissions = {
+            "bus3": "co2 atmosphere",
+            "efficiency3": plastic_waste_co2_per_naphtha(
+                industrial_demand.loc[nodes], costs, cf_industry, current_horizon
+            ),
+        }
+
     # link to supply the naphtha for industry load
     n.add(
         "Link",
@@ -5076,138 +5758,10 @@ def add_industry(
         bus1=spatial.oil.naphtha,
         bus2=spatial.co2.process_emissions,
         carrier="naphtha for industry",
-        p_nom_extendable=True,
+        p_nom=np.inf,
         efficiency2=process_co2_per_naphtha,
+        **waste_emissions,
     )
-
-    non_sequestered = 1 - get(
-        cf_industry["HVC_environment_sequestration_fraction"],
-        investment_year,
-    )
-    # energetic efficiency from naphtha to HVC
-    HVC_per_naphtha = (
-        costs.at["oil", "CO2 intensity"] - process_co2_per_naphtha
-    ) / costs.at["oil", "CO2 intensity"]
-
-    # distribute HVC waste across population
-    if len(spatial.oil.non_sequestered_hvc) == 1:
-        HVC_potential = p_set_naphtha.sum() * nhours * non_sequestered * HVC_per_naphtha
-    else:
-        HVC_potential_sum = (
-            p_set_naphtha.sum() * nhours * non_sequestered * HVC_per_naphtha
-        )
-        shares = pop_layout.total / pop_layout.total.sum()
-        HVC_potential = shares.mul(HVC_potential_sum)
-        HVC_potential.index = HVC_potential.index + " non-sequestered HVC"
-
-    n.add("Carrier", "non-sequestered HVC")
-
-    n.add(
-        "Bus",
-        spatial.oil.non_sequestered_hvc,
-        location=spatial.oil.demand_locations,
-        carrier="non-sequestered HVC",
-        unit="MWh_LHV",
-    )
-    # add stores with population distributed potential - must be zero at the last step
-    e_max_pu = pd.DataFrame(
-        1, index=n.snapshots, columns=spatial.oil.non_sequestered_hvc
-    )
-    e_max_pu.iloc[-1, :] = 0
-
-    n.add(
-        "Store",
-        spatial.oil.non_sequestered_hvc,
-        bus=spatial.oil.non_sequestered_hvc,
-        carrier="non-sequestered HVC",
-        e_nom=HVC_potential,
-        marginal_cost=0,
-        e_initial=HVC_potential,
-        e_max_pu=e_max_pu,
-    )
-
-    n.add(
-        "Link",
-        spatial.oil.demand_locations,
-        suffix=" HVC to air",
-        bus0=spatial.oil.non_sequestered_hvc,
-        bus1="co2 atmosphere",
-        carrier="HVC to air",
-        p_nom_extendable=True,
-        efficiency=costs.at["oil", "CO2 intensity"],
-    )
-
-    if cf_industry["waste_to_energy"] or cf_industry["waste_to_energy_cc"]:
-        if options["biomass"] and options["municipal_solid_waste"]:
-            n.add(
-                "Link",
-                spatial.msw.locations,
-                bus0=spatial.msw.nodes,
-                bus1=spatial.oil.non_sequestered_hvc,
-                bus2="co2 atmosphere",
-                carrier="municipal solid waste",
-                p_nom_extendable=True,
-                efficiency=1.0,
-                efficiency2=-costs.at[
-                    "oil", "CO2 intensity"
-                ],  # because msw is co2 neutral and will be burned in waste CHP or decomposed as oil
-            )
-
-        if cf_industry["waste_to_energy"]:
-            urban_central = spatial.nodes + " urban central heat"
-            existing_urban_central = n.buses.index[
-                n.buses.carrier == "urban central heat"
-            ]
-            urban_central_nodes = urban_central.map(
-                lambda x: x if x in existing_urban_central else ""
-            )
-            n.add(
-                "Link",
-                spatial.nodes + " waste CHP",
-                bus0=spatial.oil.non_sequestered_hvc,
-                bus1=spatial.nodes,
-                bus2=urban_central_nodes,
-                bus3="co2 atmosphere",
-                carrier="waste CHP",
-                p_nom_extendable=True,
-                capital_cost=costs.at["waste CHP", "capital_cost"]
-                * costs.at["waste CHP", "efficiency"],
-                onight_cost=costs.at["waste CHP", "investment"]
-                * costs.at["waste CHP", "efficiency"],
-                marginal_cost=costs.at["waste CHP", "VOM"],
-                efficiency=costs.at["waste CHP", "efficiency"],
-                efficiency2=costs.at["waste CHP", "efficiency-heat"],
-                efficiency3=costs.at["oil", "CO2 intensity"],
-                lifetime=costs.at["waste CHP", "lifetime"],
-            )
-
-        if cf_industry["waste_to_energy_cc"]:
-            n.add(
-                "Link",
-                spatial.nodes + " waste CHP CC",
-                bus0=spatial.oil.non_sequestered_hvc,
-                bus1=spatial.nodes,
-                bus2=urban_central_nodes,
-                bus3="co2 atmosphere",
-                bus4=spatial.co2.nodes,
-                carrier="waste CHP CC",
-                p_nom_extendable=True,
-                capital_cost=costs.at["waste CHP CC", "capital_cost"]
-                * costs.at["waste CHP CC", "efficiency"]
-                + costs.at["biomass CHP capture", "capital_cost"]
-                * costs.at["oil", "CO2 intensity"],
-                onight_cost=costs.at["waste CHP CC", "investment"]
-                * costs.at["waste CHP CC", "efficiency"]
-                + costs.at["biomass CHP capture", "investment"]
-                * costs.at["oil", "CO2 intensity"],
-                marginal_cost=costs.at["waste CHP CC", "VOM"],
-                efficiency=costs.at["waste CHP CC", "efficiency"],
-                efficiency2=costs.at["waste CHP CC", "efficiency-heat"],
-                efficiency3=costs.at["oil", "CO2 intensity"]
-                * (1 - options["cc_fraction"]),
-                efficiency4=costs.at["oil", "CO2 intensity"] * options["cc_fraction"],
-                lifetime=costs.at["waste CHP CC", "lifetime"],
-            )
 
     # TODO simplify bus expression
     n.add(
@@ -5242,13 +5796,20 @@ def add_industry(
         )
         n.loads_t.p_set[loads_i] *= factor
 
+    if cf_industry["temporal_electricity_industry_load"]:
+        p_set = pd.read_csv(
+            industrial_electricity_profiles_file, index_col=0, parse_dates=True
+        )[nodes]
+    else:
+        p_set = industrial_demand.loc[nodes, "electricity"] / nhours
+
     n.add(
         "Load",
         nodes,
         suffix=" industry electricity",
         bus=nodes,
         carrier="industry electricity",
-        p_set=industrial_demand.loc[nodes, "electricity"] / nhours,
+        p_set=p_set,
     )
 
     n.add(
@@ -5283,40 +5844,41 @@ def add_industry(
         bus0=spatial.co2.process_emissions,
         bus1="co2 atmosphere",
         carrier="process emissions",
-        p_nom_extendable=True,
+        p_nom=np.inf,
         efficiency=1.0,
     )
 
-    # assume enough local waste heat for CC
-    if options["co2_spatial"]:
-        bus3 = spatial.co2.locations
-        efficiency3 = (
-            costs.at["cement capture", "electricity-input"]
-            + costs.at["cement capture", "compression-electricity-input"]
-        )
-    else:
-        bus3 = ""
-        efficiency3 = 1.0
+    if cf_industry["process_emissions_cc"]:
+        # assume enough local waste heat for CC
+        if options["co2_spatial"]:
+            bus3 = spatial.co2.locations
+            efficiency3 = (
+                costs.at["cement capture", "electricity-input"]
+                + costs.at["cement capture", "compression-electricity-input"]
+            )
+        else:
+            bus3 = ""
+            efficiency3 = 1.0
 
-    n.add(
-        "Link",
-        spatial.co2.locations,
-        suffix=" process emissions CC",
-        bus0=spatial.co2.process_emissions,
-        bus1="co2 atmosphere",
-        bus2=spatial.co2.nodes,
-        bus3=bus3,
-        carrier="process emissions CC",
-        p_nom_extendable=True,
-        capital_cost=costs.at["cement capture", "capital_cost"]
-        * options["cc_capital_cost_factor"]["cement"],
-        onight_cost=costs.at["cement capture", "investment"]
-        * options["cc_capital_cost_factor"]["cement"],
-        efficiency=1 - costs.at["cement capture", "capture_rate"],
-        efficiency2=costs.at["cement capture", "capture_rate"],
-        efficiency3=-efficiency3,
-        lifetime=costs.at["cement capture", "lifetime"],
-    )
+        n.add(
+            "Link",
+            spatial.co2.locations,
+            suffix=" process emissions CC",
+            bus0=spatial.co2.process_emissions,
+            bus1="co2 atmosphere",
+            bus2=spatial.co2.nodes,
+            bus3=bus3,
+            carrier="process emissions CC",
+            p_nom_extendable=True,
+            capital_cost=costs.at["cement capture", "capital_cost"]
+            * options["cc_capital_cost_factor"]["cement"],
+            onight_cost=costs.at["cement capture", "investment"]
+            * options["cc_capital_cost_factor"]["cement"],
+            efficiency=1 - costs.at["cement capture", "capture_rate"],
+            efficiency2=costs.at["cement capture", "capture_rate"],
+            efficiency3=-efficiency3,
+            lifetime=costs.at["cement capture", "lifetime"],
+        )
 
     if options["ammonia"]:
         if options["ammonia"] == "regional":
@@ -5381,15 +5943,397 @@ def add_industry(
             bus1=spatial.coal.industry,
             bus2="co2 atmosphere",
             carrier="coal for industry",
-            p_nom_extendable=True,
+            p_nom=np.inf,
             efficiency2=costs.at["coal", "CO2 intensity"],
+        )
+
+    if "steel" in options["endogenous_sectors"]:
+        # add steel load
+        logger.info("Adding steel production technologies.")
+        n.add("Carrier", "steel")
+        n.add("Carrier", "hbi")
+
+        # material demand per node [Mt/a]
+        nodal_production = pd.read_csv(industrial_production_file, index_col=0) / 1e3
+        steel_carriers = ["Integrated steelworks", "DRI + Electric arc"]
+        steel = nodal_production[steel_carriers].sum(axis=1)
+        steel.index = steel.index + " steel"
+
+        n.add(
+            "Bus",
+            spatial.steel.nodes,
+            location=spatial.steel.location,
+            carrier="steel",
+            unit="t",
+        )
+
+        n.add(
+            "Bus",
+            spatial.hbi.nodes,
+            location=spatial.hbi.location,
+            carrier="hbi",
+            unit="t",
+        )
+
+        p_set = steel * 1e6 * nyears / nhours
+        n.add(
+            "Load",
+            spatial.steel.nodes,
+            bus=spatial.steel.nodes,
+            carrier="steel",
+            p_set=p_set,
+        )
+        # structure allows switching from gas to H2
+        n.add("Carrier", "DRI reduction agent")
+        n.add(
+            "Bus",
+            spatial.nodes,
+            suffix=" DRI reduction",
+            location=spatial.nodes,
+            carrier="DRI reduction agent",
+            unit="MWh",
+        )
+        # H2 reduction agent
+        n.add("Carrier", "H2 DRI")
+        hydrogen_input = costs.at[
+            "hydrogen direct iron reduction furnace", "hydrogen-input"
+        ]
+        n.add(
+            "Link",
+            spatial.nodes,
+            suffix=" H2 DRI reduction",
+            carrier="H2 DRI",
+            p_nom=np.inf,
+            bus0=spatial.h2.nodes,
+            bus1=spatial.nodes + " DRI reduction",
+            efficiency=1 / hydrogen_input,
+        )
+        # gas reduction agent
+        # bus to decide whether to capture emissions or not
+        n.add("Carrier", "steel emission")
+        n.add(
+            "Bus",
+            spatial.nodes,
+            suffix=" gas DRI emission",
+            location=spatial.nodes,
+            carrier="steel emission",
+            unit="t",
+        )
+        n.add("Carrier", "gas DRI")
+        gas_input = costs.at["natural gas direct iron reduction furnace", "gas-input"]
+        n.add(
+            "Link",
+            spatial.nodes,
+            suffix=" gas DRI reduction",
+            carrier="gas DRI",
+            p_nom=np.inf,
+            bus0=spatial.gas.nodes,
+            bus1=spatial.nodes + " DRI reduction",
+            bus2=spatial.nodes + " gas DRI emission",
+            efficiency=1 / gas_input,
+            efficiency2=costs.at["gas", "CO2 intensity"],
+        )
+
+        # DRI
+        electricity_input = costs.at[
+            "hydrogen direct iron reduction furnace", "electricity-input"
+        ]
+        marginal_cost = (
+            costs.at["iron ore DRI-ready", "commodity"]
+            * costs.at["hydrogen direct iron reduction furnace", "ore-input"]
+            / electricity_input
+        )
+        n.add("Carrier", "DRI")
+        n.add(
+            "Link",
+            spatial.nodes,
+            suffix=" DRI",
+            carrier="DRI",
+            capital_cost=costs.at[
+                "hydrogen direct iron reduction furnace", "capital_cost"
+            ]
+            / electricity_input,
+            marginal_cost=marginal_cost,
+            p_nom=0,
+            p_nom_extendable=True,
+            bus0=spatial.nodes,
+            bus1=spatial.hbi.nodes,
+            bus2=spatial.nodes + " DRI reduction",
+            efficiency=1 / electricity_input,
+            efficiency2=-1 / electricity_input,
+            lifetime=costs.at["hydrogen direct iron reduction furnace", "lifetime"],
+        )
+
+        # HBI to steel via electric arc furnace
+        electricity_input = costs.at["electric arc furnace", "electricity-input"]
+        n.add("Carrier", "EAF")
+
+        n.add(
+            "Link",
+            spatial.nodes,
+            suffix=" EAF",
+            carrier="EAF",
+            capital_cost=costs.at["electric arc furnace", "capital_cost"]
+            / electricity_input,
+            p_nom=0,
+            p_nom_extendable=True,
+            bus0=spatial.nodes,
+            bus1=spatial.steel.nodes,
+            bus2=spatial.hbi.nodes,
+            efficiency=1 / electricity_input,
+            efficiency2=-costs.at["electric arc furnace", "hbi-input"]
+            / electricity_input,
+            lifetime=costs.at["electric arc furnace", "lifetime"],
+        )
+
+        # BOF
+        add_carrier_buses(
+            n,
+            carrier="coal",
+            costs=costs,
+            spatial=spatial,
+            options=options,
+            cf_industry=cf_industry,
+        )
+        coal_input = costs.at["blast furnace-basic oxygen furnace", "coal-input"]
+        marginal_cost = (
+            costs.at["iron ore DRI-ready", "commodity"]
+            * costs.at["blast furnace-basic oxygen furnace", "ore-input"]
+            / coal_input
+        )
+        n.add("Carrier", "BOF")
+        n.add(
+            "Bus",
+            spatial.nodes,
+            suffix=" BOF emission",
+            location=spatial.nodes,
+            carrier="steel emission",
+            unit="t",
+        )
+        n.add(
+            "Link",
+            spatial.nodes,
+            suffix=" BOF",
+            carrier="BOF",
+            capital_cost=costs.at["blast furnace-basic oxygen furnace", "capital_cost"]
+            / coal_input,
+            p_nom=0,
+            p_nom_extendable=True,
+            marginal_cost=marginal_cost,
+            bus0="EU coal",
+            bus1=spatial.steel.nodes,
+            bus2=spatial.nodes + " BOF emission",
+            efficiency=1 / coal_input,
+            efficiency2=costs.at["coal", "CO2 intensity"],
+            lifetime=costs.at["blast furnace-basic oxygen furnace", "lifetime"],
+        )
+        # either capture or emit co2
+        n.add(
+            "Link",
+            spatial.nodes,
+            suffix=" gas DRI emission",
+            carrier="steel emission",
+            bus0=spatial.nodes + " gas DRI emission",
+            bus1="co2 atmosphere",
+            efficiency=1,
+            p_nom=np.inf,
+        )
+        n.add(
+            "Link",
+            spatial.nodes,
+            suffix=" BOF emission",
+            carrier="steel emission",
+            bus0=spatial.nodes + " BOF emission",
+            bus1="co2 atmosphere",
+            efficiency=1,
+            p_nom=np.inf,
+        )
+
+        if cf_industry["process_emissions_cc"]:
+            # Assumption: enough waste heat to recover sorbent
+            capture_rate = costs.at["steel carbon capture retrofit", "capture_rate"]
+            electricity_input = costs.at[
+                "steel carbon capture retrofit", "electricity-input"
+            ]  # MWh/t_CO2
+            n.add("Carrier", "steel emission CC")
+            n.add(
+                "Link",
+                spatial.nodes,
+                suffix=" gas DRI emission CC",
+                carrier="steel emission CC",
+                capital_cost=costs.at["steel carbon capture retrofit", "capital_cost"],
+                bus0=spatial.nodes + " gas DRI emission",
+                bus1=spatial.co2.nodes,
+                bus2=spatial.nodes,
+                bus3="co2 atmosphere",
+                efficiency=capture_rate,
+                efficiency2=-electricity_input,
+                efficiency3=1 - capture_rate,
+                p_nom=0,
+                p_nom_extendable=True,
+                lifetime=costs.at["steel carbon capture retrofit", "lifetime"],
+            )
+            n.add(
+                "Link",
+                spatial.nodes,
+                suffix=" BOF emission CC",
+                carrier="steel emission CC",
+                capital_cost=costs.at["steel carbon capture retrofit", "capital_cost"],
+                bus0=spatial.nodes + " BOF emission",
+                bus1=spatial.co2.nodes,
+                bus2=spatial.nodes,
+                bus3="co2 atmosphere",
+                efficiency=capture_rate,
+                efficiency2=-electricity_input,
+                efficiency3=1 - capture_rate,
+                p_nom=0,
+                p_nom_extendable=True,
+                lifetime=costs.at["steel carbon capture retrofit", "lifetime"],
+            )
+
+    if "cement" in options["endogenous_sectors"]:
+        # add cement processes
+        logger.info("Adding cement production capacities.")
+        n.add("Carrier", "cement")
+        n.add("Carrier", "cement emission")
+        n.add("Carrier", "cement heat")
+
+        # material demand per node [Mt/a]
+        nodal_production = pd.read_csv(industrial_production_file, index_col=0) / 1e3
+        cement = nodal_production["Cement"]
+        cement.index = cement.index + " cement"
+
+        n.add(
+            "Bus",
+            spatial.cement.heat,
+            location=spatial.cement.location,
+            carrier="cement heat",
+            unit="MWh",
+        )
+
+        n.add(
+            "Bus",
+            spatial.cement.nodes,
+            location=spatial.cement.location,
+            carrier="cement",
+            unit="t",
+        )
+
+        n.add(
+            "Bus",
+            spatial.cement.nodes,
+            suffix=" emission",
+            location=spatial.cement.location,
+            carrier="cement emission",
+            unit="t",
+        )
+
+        p_set = cement * 1e6 * nyears / nhours
+        n.add(
+            "Load",
+            cement.index,
+            bus=spatial.cement.nodes,
+            carrier="cement",
+            p_set=p_set,
+        )
+        # add heat links
+        n.add("Carrier", "cement heat biomass")
+        n.add("Carrier", "cement heat waste")
+        n.add("Carrier", "cement heat gas")
+
+        n.add(
+            "Link",
+            spatial.cement.heat,
+            suffix=" biomass",
+            bus0=spatial.biomass.nodes,
+            bus1=spatial.cement.heat,
+            bus2=spatial.cement.nodes + " emission",
+            bus3="co2 atmosphere",
+            carrier="cement heat biomass",
+            p_nom=np.inf,
+            efficiency=1,
+            efficiency2=costs.at["solid biomass", "CO2 intensity"],
+            efficiency3=-costs.at["solid biomass", "CO2 intensity"],
+        )
+        n.add(
+            "Link",
+            spatial.cement.heat,
+            suffix=" waste",
+            bus0=spatial.waste.nodes,
+            bus1=spatial.cement.heat,
+            bus2=spatial.cement.nodes + " emission",
+            carrier="cement heat waste",
+            p_nom=np.inf,
+            efficiency=1,
+            efficiency2=costs.at["oil", "CO2 intensity"],
+        )
+        n.add(
+            "Link",
+            spatial.cement.nodes,
+            suffix=" heat gas",
+            bus0=spatial.gas.nodes,
+            bus1=spatial.cement.heat,
+            bus2=spatial.cement.nodes + " emission",
+            carrier="cement heat gas",
+            p_nom=np.inf,
+            efficiency=1,
+            efficiency2=costs.at["gas", "CO2 intensity"],
+        )
+
+        # cement production with the specific demands of the exogenous case
+        n.add("Carrier", "cement kiln")
+        n.add(
+            "Link",
+            spatial.cement.nodes,
+            suffix=" kiln",
+            bus0=spatial.cement.heat,
+            bus1=spatial.cement.nodes,
+            bus2=spatial.nodes,
+            bus3=spatial.cement.nodes + " emission",
+            carrier="cement kiln",
+            p_nom_extendable=True,
+            **cement_kiln_parameters(costs, sector_ratios_file, nodes),
+        )
+
+        if cf_industry["process_emissions_cc"]:
+            capture_rate = costs.at["cement carbon capture retrofit", "capture_rate"]
+            electricity_input = costs.at[
+                "cement carbon capture retrofit", "electricity-input"
+            ]
+
+            # add post combustion retrofit
+            n.add("Carrier", "cement emission CC")
+            n.add(
+                "Link",
+                spatial.cement.nodes,
+                suffix=" CC",
+                bus0=spatial.cement.nodes + " emission",
+                bus1=spatial.co2.nodes,
+                bus2=spatial.nodes,
+                bus3="co2 atmosphere",
+                carrier="cement emission CC",
+                p_nom_extendable=True,
+                capital_cost=costs.at["cement carbon capture retrofit", "capital_cost"],
+                efficiency=capture_rate,
+                efficiency2=-electricity_input,
+                efficiency3=1 - capture_rate,
+                lifetime=costs.at["cement carbon capture retrofit", "lifetime"],
+            )
+        n.add(
+            "Link",
+            spatial.cement.nodes,
+            suffix=" emission",
+            bus0=spatial.cement.nodes + " emission",
+            bus1="co2 atmosphere",
+            carrier="cement emission",
+            p_nom=np.inf,
+            efficiency=1,
         )
 
 
 def add_aviation(
     n: pypsa.Network,
     costs: pd.DataFrame,
-    pop_layout: pd.DataFrame,
     pop_weighted_energy_totals: pd.DataFrame,
     options: dict,
     spatial: SimpleNamespace,
@@ -5397,7 +6341,7 @@ def add_aviation(
 ) -> None:
     logger.info("Add aviation")
 
-    nodes = pop_layout.index
+    nodes = spatial.nodes
     nhours = n.snapshot_weightings.generators.sum()
 
     demand_factor = get(options["aviation_demand_factor"], investment_year)
@@ -5441,7 +6385,7 @@ def add_aviation(
         bus1=spatial.oil.kerosene,
         bus2="co2 atmosphere",
         carrier="kerosene for aviation",
-        p_nom_extendable=True,
+        p_nom=np.inf,
         efficiency2=costs.at["oil", "CO2 intensity"],
     )
 
@@ -5477,24 +6421,41 @@ def add_shipping(
     n: pypsa.Network,
     costs: pd.DataFrame,
     shipping_demand_file: str,
-    pop_layout: pd.DataFrame,
     pop_weighted_energy_totals: pd.DataFrame,
     options: dict,
     spatial: SimpleNamespace,
-    investment_year: int,
+    current_horizon: int,
 ) -> None:
+    """
+    Add shipping demand supplied by hydrogen, methanol, oil and LNG.
+
+    Each fuel covers an exogenous share of the demand. The fuels listed in
+    `shipping_endogenous` instead compete for the demand that the shares of
+    the other fuels leave uncovered. This demand is in oil-equivalent energy
+    and each competing fuel supplies a constant output over the year.
+    """
     logger.info("Add shipping")
 
-    nodes = pop_layout.index
+    nodes = spatial.nodes
     nhours = n.snapshot_weightings.generators.sum()
     nyears = nhours / 8760
 
-    shipping_hydrogen_share = get(options["shipping_hydrogen_share"], investment_year)
-    shipping_methanol_share = get(options["shipping_methanol_share"], investment_year)
-    shipping_oil_share = get(options["shipping_oil_share"], investment_year)
+    endogenous = options["shipping_endogenous"]
+    share = {
+        fuel: 0 if fuel in endogenous else get(shares, current_horizon)
+        for fuel, shares in {
+            "hydrogen": options["shipping_hydrogen_share"],
+            "methanol": options["shipping_methanol_share"],
+            "oil": options["shipping_oil_share"],
+            "lng": options["shipping_lng_share"],
+        }.items()
+    }
 
-    total_share = shipping_hydrogen_share + shipping_methanol_share + shipping_oil_share
-    if total_share != 1:
+    total_share = sum(share.values())
+    if endogenous and total_share >= 1:
+        logger.info("Exogenous shipping shares leave no demand to optimise.")
+        endogenous = []
+    elif not endogenous and total_share != 1:
         logger.warning(
             f"Total shipping shares sum up to {total_share:.2%}, corresponding to increased or decreased demand assumptions."
         )
@@ -5508,128 +6469,129 @@ def add_shipping(
     all_navigation = domestic_navigation + international_navigation
     p_set = all_navigation * 1e6 / nhours
 
-    if shipping_hydrogen_share:
-        oil_efficiency = options.get(
-            "shipping_oil_efficiency", options.get("shipping_average_efficiency", 0.4)
-        )
-        efficiency = oil_efficiency / costs.at["fuel cell", "efficiency"]
-        shipping_hydrogen_share = get(
-            options["shipping_hydrogen_share"], investment_year
+    # fuel demand per oil-equivalent demand
+    oil_efficiency = options["shipping_oil_efficiency"]
+    # hydrogen input per liquefied hydrogen
+    h2_input = costs.at["H2 liquefaction", "hydrogen-input"]
+    fuel_demand = {
+        "hydrogen": oil_efficiency * h2_input / costs.at["fuel cell", "efficiency"],
+        "methanol": oil_efficiency / options["shipping_methanol_efficiency"],
+        "oil": 1.0,
+        "lng": oil_efficiency / options["shipping_lng_efficiency"],
+    }
+
+    # unburnt methane with 50 MJ/kg counts as CO2 equivalent
+    slip = options["shipping_lng_methane_slip"]
+    lng_co2_intensity = (1 - slip) * costs.at["gas", "CO2 intensity"]
+    lng_co2_intensity += slip * 3.6 / 50 * options["shipping_methane_gwp100"]
+
+    # links for hydrogen and LNG include the liquefaction
+    supply = {
+        "hydrogen": dict(
+            bus0=nodes + " H2",
+            bus2=nodes,
+            carrier="shipping hydrogen",
+            efficiency2=-costs.at["H2 liquefaction", "electricity-input"] / h2_input,
+            capital_cost=costs.at["H2 liquefaction", "capital_cost"] / h2_input,
+        ),
+        "methanol": dict(
+            bus0=spatial.methanol.nodes,
+            bus2="co2 atmosphere",
+            carrier="shipping methanol",
+            efficiency2=costs.at["methanolisation", "carbondioxide-input"],
+        ),
+        "oil": dict(
+            bus0=spatial.oil.nodes,
+            bus2="co2 atmosphere",
+            carrier="shipping oil",
+            efficiency2=costs.at["oil", "CO2 intensity"],
+        ),
+        "lng": dict(
+            bus0=spatial.gas.df.loc[nodes, "nodes"].values,
+            bus2="co2 atmosphere",
+            bus3=nodes,
+            carrier="shipping LNG",
+            efficiency2=lng_co2_intensity,
+            efficiency3=-costs.at["CH4 liquefaction", "electricity-input"],
+            capital_cost=costs.at["CH4 liquefaction", "capital_cost"],
+        ),
+    }
+
+    # demand buses and their locations for fuels with exogenous shares
+    demand = {
+        "hydrogen": (nodes + " shipping hydrogen", nodes),
+        "methanol": (spatial.methanol.shipping, spatial.methanol.demand_locations),
+        "oil": (spatial.oil.shipping, spatial.oil.demand_locations),
+        "lng": (nodes + " shipping LNG", nodes),
+    }
+
+    if endogenous:
+        n.add(
+            "Bus",
+            nodes + " shipping",
+            location=nodes,
+            carrier="shipping",
+            unit="MWh_LHV",
         )
 
-        if options["shipping_hydrogen_liquefaction"]:
+        n.add(
+            "Load",
+            nodes + " shipping",
+            bus=nodes + " shipping",
+            carrier="shipping",
+            p_set=(1 - total_share) * p_set.rename(lambda x: x + " shipping"),
+        )
+
+    for fuel, link in supply.items():
+        carrier = link["carrier"]
+
+        if fuel in endogenous:
+            n.add(
+                "Link",
+                nodes + " " + carrier,
+                bus1=nodes + " shipping",
+                p_nom_extendable=True,
+                p_min_pu=1,
+                efficiency=1 / fuel_demand[fuel],
+                **link,
+            )
+
+        elif share[fuel]:
+            buses, locations = demand[fuel]
+
+            p_set_fuel = share[fuel] * fuel_demand[fuel] * p_set
+            p_set_fuel = p_set_fuel.rename(lambda x: f"{x} {carrier}")
+            if len(buses) < len(nodes):
+                p_set_fuel = p_set_fuel.sum()
+
             n.add(
                 "Bus",
-                nodes,
-                suffix=" H2 liquid",
-                carrier="H2 liquid",
-                location=nodes,
+                buses,
+                location=locations,
+                carrier=carrier,
                 unit="MWh_LHV",
             )
 
             n.add(
-                "Link",
-                nodes + " H2 liquefaction",
-                bus0=nodes + " H2",
-                bus1=nodes + " H2 liquid",
-                carrier="H2 liquefaction",
-                efficiency=costs.at["H2 liquefaction", "efficiency"],
-                capital_cost=costs.at["H2 liquefaction", "capital_cost"],
-                p_nom_extendable=True,
-                lifetime=costs.at["H2 liquefaction", "lifetime"],
+                "Load",
+                buses,
+                bus=buses,
+                carrier=carrier,
+                p_set=p_set_fuel,
             )
 
-            shipping_bus = nodes + " H2 liquid"
-        else:
-            shipping_bus = nodes + " H2"
+            if "capital_cost" in link:
+                capacity = dict(p_nom_extendable=True)
+            else:
+                capacity = dict(p_nom=np.inf)
 
-        efficiency = (
-            options["shipping_oil_efficiency"] / costs.at["fuel cell", "efficiency"]
-        )
-        p_set_hydrogen = shipping_hydrogen_share * p_set * efficiency
-
-        n.add(
-            "Load",
-            nodes,
-            suffix=" H2 for shipping",
-            bus=shipping_bus,
-            carrier="H2 for shipping",
-            p_set=p_set_hydrogen,
-        )
-
-    if shipping_methanol_share:
-        efficiency = (
-            options["shipping_oil_efficiency"] / options["shipping_methanol_efficiency"]
-        )
-
-        p_set_methanol_shipping = (
-            shipping_methanol_share
-            * p_set.rename(lambda x: x + " shipping methanol")
-            * efficiency
-        )
-
-        if not options["methanol"]["regional_methanol_demand"]:
-            p_set_methanol_shipping = p_set_methanol_shipping.sum()
-
-        n.add(
-            "Bus",
-            spatial.methanol.shipping,
-            location=spatial.methanol.demand_locations,
-            carrier="shipping methanol",
-            unit="MWh_LHV",
-        )
-
-        n.add(
-            "Load",
-            spatial.methanol.shipping,
-            bus=spatial.methanol.shipping,
-            carrier="shipping methanol",
-            p_set=p_set_methanol_shipping,
-        )
-
-        n.add(
-            "Link",
-            spatial.methanol.shipping,
-            bus0=spatial.methanol.nodes,
-            bus1=spatial.methanol.shipping,
-            bus2="co2 atmosphere",
-            carrier="shipping methanol",
-            p_nom_extendable=True,
-            efficiency2=costs.at["methanolisation", "carbondioxide-input"],
-        )
-
-    if shipping_oil_share:
-        p_set_oil = shipping_oil_share * p_set.rename(lambda x: x + " shipping oil")
-
-        if not options["regional_oil_demand"]:
-            p_set_oil = p_set_oil.sum()
-
-        n.add(
-            "Bus",
-            spatial.oil.shipping,
-            location=spatial.oil.demand_locations,
-            carrier="shipping oil",
-            unit="MWh_LHV",
-        )
-
-        n.add(
-            "Load",
-            spatial.oil.shipping,
-            bus=spatial.oil.shipping,
-            carrier="shipping oil",
-            p_set=p_set_oil,
-        )
-
-        n.add(
-            "Link",
-            spatial.oil.shipping,
-            bus0=spatial.oil.nodes,
-            bus1=spatial.oil.shipping,
-            bus2="co2 atmosphere",
-            carrier="shipping oil",
-            p_nom_extendable=True,
-            efficiency2=costs.at["oil", "CO2 intensity"],
-        )
+            n.add(
+                "Link",
+                buses,
+                bus1=buses,
+                **capacity,
+                **link,
+            )
 
 
 def add_waste_heat(
@@ -5764,9 +6726,8 @@ def add_waste_heat(
 def add_agriculture(
     n: pypsa.Network,
     costs: pd.DataFrame,
-    pop_layout: pd.DataFrame,
     pop_weighted_energy_totals: pd.DataFrame,
-    investment_year: int,
+    current_horizon: int,
     options: dict,
     spatial: SimpleNamespace,
 ) -> None:
@@ -5782,13 +6743,11 @@ def add_agriculture(
         The PyPSA network container object
     costs : pd.DataFrame
         DataFrame containing cost parameters, must include 'oil' index with 'CO2 intensity'
-    pop_layout : pd.DataFrame
-        Population distribution by node
     pop_weighted_energy_totals : pd.DataFrame
         Energy totals weighted by population, must include columns:
         ['total agriculture electricity', 'total agriculture heat',
          'total agriculture machinery']
-    investment_year : int
+    current_horizon : int
         Year for which to get time-dependent parameters
     options : dict
         Configuration dictionary containing:
@@ -5817,7 +6776,7 @@ def add_agriculture(
     """
     logger.info("Add agriculture, forestry and fishing sector.")
 
-    nodes = pop_layout.index
+    nodes = spatial.nodes
     nhours = n.snapshot_weightings.generators.sum()
 
     # electricity
@@ -5847,9 +6806,9 @@ def add_agriculture(
     # machinery
 
     electric_share = get(
-        options["agriculture_machinery_electric_share"], investment_year
+        options["agriculture_machinery_electric_share"], current_horizon
     )
-    oil_share = get(options["agriculture_machinery_oil_share"], investment_year)
+    oil_share = get(options["agriculture_machinery_oil_share"], current_horizon)
 
     total_share = electric_share + oil_share
     if total_share != 1:
@@ -5909,12 +6868,12 @@ def add_agriculture(
             bus1=spatial.oil.agriculture_machinery,
             bus2="co2 atmosphere",
             carrier="agriculture machinery oil",
-            p_nom_extendable=True,
+            p_nom=np.inf,
             efficiency2=costs.at["oil", "CO2 intensity"],
         )
 
 
-def decentral(n):
+def decentral(n: pypsa.Network) -> None:
     """
     Removes the electricity transmission system.
     """
@@ -5922,7 +6881,7 @@ def decentral(n):
     n.links.drop(n.links.index[n.links.carrier.isin(["DC", "B2B"])], inplace=True)
 
 
-def remove_h2_network(n):
+def remove_h2_network(n: pypsa.Network) -> None:
     n.links.drop(
         n.links.index[n.links.carrier.str.contains("H2 pipeline")], inplace=True
     )
@@ -5931,7 +6890,7 @@ def remove_h2_network(n):
         n.stores.drop("EU H2 Store", inplace=True)
 
 
-def _sum_keep_na(s):
+def _sum_keep_na(s: pd.Series) -> float:
     """
     Sum keeping all-NaN groups as NaN instead of collapsing them to 0.
 
@@ -5967,14 +6926,14 @@ aggregate_dict = {
 }
 
 
-def cluster_heat_buses(n):
+def cluster_heat_buses(n: pypsa.Network) -> None:
     """
     Cluster residential and service heat buses to one representative bus.
 
     This can be done to save memory and speed up optimisation
     """
 
-    def define_clustering(attributes, aggregate_dict):
+    def define_clustering(attributes: pd.Index, aggregate_dict: dict) -> dict:
         """
         Define how attributes should be clustered.
         Input:
@@ -6025,9 +6984,9 @@ def cluster_heat_buses(n):
         # time-varying data
         pnl = c.dynamic
         agg = define_clustering(pd.Index(pnl.keys()), aggregate_dict)
-        for k in pnl.keys():
+        for k in pnl:
 
-            def renamer(s):
+            def renamer(s: str) -> str:
                 return s.replace("residential ", "").replace("services ", "")
 
             pnl[k] = pnl[k].T.groupby(renamer).agg(agg[k]).T
@@ -6092,8 +7051,11 @@ def set_temporal_aggregation(n, temporal, snapshot_weightings):
         return m
 
 
-def lossy_bidirectional_links(n, carrier, efficiencies={}, subset=None):
+def lossy_bidirectional_links(
+    n: pypsa.Network, carrier: str, efficiencies: dict | None = None, subset=None
+) -> None:
     """Split bidirectional links into two unidirectional links to include transmission losses."""
+    efficiencies = efficiencies or {}
 
     if subset is None:
         subset = n.links.index
@@ -6228,9 +7190,9 @@ def add_enhanced_geothermal(
     Nyears = n.snapshot_weightings.generators.sum() / 8760
     dr = costs_config["fill_values"]["discount rate"]
     lt = costs.at["geothermal", "lifetime"]
-    FOM = costs.at["geothermal", "FOM"]
+    FOM = costs.at["geothermal", "FOM"] / 100
 
-    egs_annuity = calculate_annuity(lt, dr)
+    egs_annuity = pypsa.costs.annuity(dr, lt)
 
     # under egs optimism, the expected cost reductions also cover costs for ORC
     # hence, the ORC costs are no longer taken from technology-data
@@ -6250,10 +7212,10 @@ def add_enhanced_geothermal(
         "Error in EGS cost, negative values found."
     )
 
-    orc_annuity = calculate_annuity(costs.at["organic rankine cycle", "lifetime"], dr)
+    orc_annuity = pypsa.costs.annuity(dr, costs.at["organic rankine cycle", "lifetime"])
     orc_capital_cost = (orc_annuity + FOM / (1 + FOM)) * orc_capex * Nyears
 
-    efficiency_orc = costs.at["organic rankine cycle", "efficiency"]
+    efficiency_orc = costs.at["organic rankine cycle", "electricity-input"]
     efficiency_dh = costs.at["geothermal", "district heat-input"]
 
     # p_nom_max conversion GW -> MW
@@ -6274,7 +7236,7 @@ def add_enhanced_geothermal(
         spatial.geothermal_heat.nodes,
         bus=spatial.geothermal_heat.nodes,
         carrier="geothermal heat",
-        p_nom_extendable=True,
+        p_nom=np.inf,
     )
 
     if egs_config["var_cf"]:
@@ -6388,7 +7350,7 @@ def add_enhanced_geothermal(
                 bus=f"{bus} geothermal heat surface",
                 carrier="geothermal heat",
                 p_nom_extendable=True,
-                p_min_pu=-boost,
+                p_max_pu=boost,
                 max_hours=max_hours,
                 cyclic_state_of_charge=True,
             )
@@ -6400,7 +7362,7 @@ def add_import_options(
     options: dict,
     spatial: SimpleNamespace,
     gas_input_nodes: pd.DataFrame,
-):
+) -> None:
     """
     Add green energy import options.
 
@@ -6519,8 +7481,6 @@ def main(
     options = params.sector
     cf_industry = params.industry
 
-    investment_year = current_horizon
-
     pop_layout = pd.read_csv(inputs.clustered_pop_layout, index_col=0)
 
     pop_weighted_energy_totals = (
@@ -6536,18 +7496,20 @@ def main(
     fn = inputs.gas_input_nodes_simplified
     gas_input_nodes = pd.read_csv(fn, index_col=0) if fn else None
 
-    carriers_to_keep = params.pypsa_eur
-    patch_electricity_network(n, carriers_to_keep)
-
     fn = inputs.heating_efficiencies
     year = int(params["energy_totals_year"])
     heating_efficiencies = pd.read_csv(fn, index_col=[1, 0]).loc[year]
 
     spatial = define_spatial(pop_layout.index, options)
 
+    corridors = read_transport_corridors(
+        inputs.transmission_candidates,
+        params.lines["length_factor"],
+        options["transport_corridors"],
+    )
+
     if foresight in ["myopic", "perfect"]:
-        fuel_carriers = params.fuel_carriers
-        for carrier in fuel_carriers:
+        for carrier in params.existing_capacities["conventional_carriers"]:
             add_carrier_buses(
                 n=n,
                 carrier=carrier,
@@ -6559,9 +7521,9 @@ def main(
 
     add_eu_bus(n)
 
-    emission_prices = params["emission_prices"]
+    emission_prices = params.costs["emission_prices"]
     co2_price = (
-        get(emission_prices["co2"], investment_year)
+        get(emission_prices["co2"], current_horizon)
         if emission_prices["enable"]
         else 0.0
     )
@@ -6578,7 +7540,6 @@ def main(
     add_generation(
         n=n,
         costs=costs,
-        pop_layout=pop_layout,
         conventionals=options["conventional_generation"],
         spatial=spatial,
         options=options,
@@ -6588,33 +7549,13 @@ def main(
     add_h2_gas_infrastructure(
         n=n,
         costs=costs,
-        pop_layout=pop_layout,
         h2_cavern_file=inputs.h2_cavern,
         cavern_types=options["hydrogen_underground_storage_locations"],
         clustered_gas_network_file=inputs.clustered_gas_network,
         gas_input_nodes=gas_input_nodes,
         spatial=spatial,
         options=options,
-    )
-
-    # Hydrogen already implemented in add_h2_gas_infrastructure
-    extendable_carriers = params.electricity["extendable_carriers"]
-    extendable_storageunits = set(extendable_carriers["StorageUnit"]) - {"H2"}
-    extendable_stores = set(extendable_carriers["Store"]) - {"H2"}
-
-    attach_storageunits(
-        n=n,
-        costs=costs,
-        buses_i=pop_layout.index,
-        extendable_carriers=sorted(extendable_storageunits),
-        max_hours=params.electricity["max_hours"],
-    )
-
-    attach_stores(
-        n=n,
-        costs=costs,
-        buses_i=pop_layout.index,
-        extendable_carriers=sorted(extendable_stores),
+        pipeline_candidates=corridors["H2"],
     )
 
     if options["transport"]:
@@ -6629,7 +7570,7 @@ def main(
             cf_industry=cf_industry,
             options=options,
             spatial=spatial,
-            investment_year=current_horizon,
+            current_horizon=current_horizon,
             nodes=spatial.nodes,
         )
 
@@ -6657,17 +7598,16 @@ def main(
             floor_area_file=inputs.floor_area,
             heat_source_profile_files={
                 source: inputs[source]
-                for source in params.limited_heat_sources
-                if source in inputs.keys()
+                for source in options["district_heating"]["limited_heat_sources"]
+                if source in inputs.keys()  # noqa: SIM118
             },
             heat_dsm_profile_file=inputs.heat_dsm_profile,
-            params=params,
             pop_weighted_energy_totals=pop_weighted_energy_totals,
             heating_efficiencies=heating_efficiencies,
             pop_layout=pop_layout,
             spatial=spatial,
             options=options,
-            investment_year=current_horizon,
+            current_horizon=current_horizon,
         )
 
     if options["biomass"]:
@@ -6677,29 +7617,56 @@ def main(
             options=options,
             spatial=spatial,
             cf_industry=cf_industry,
-            pop_layout=pop_layout,
             biomass_potentials_file=inputs.biomass_potentials,
             biomass_transport_costs_file=inputs.biomass_transport_costs,
+            transport_corridors=corridors["biomass"],
+            nyears=nyears,
+        )
+
+    if (
+        cf_industry["waste_to_energy"]
+        or cf_industry["waste_to_energy_cc"]
+        or "cement" in options["endogenous_sectors"]
+    ):
+        add_waste(
+            n=n,
+            costs=costs,
+            options=options,
+            cf_industry=cf_industry,
+            spatial=spatial,
+            pop_layout=pop_layout,
+            current_horizon=current_horizon,
+            industrial_demand_file=inputs.industrial_demand,
+            biomass_potentials_file=inputs.biomass_potentials,
+            biomass_transport_costs_file=inputs.biomass_transport_costs,
+            transport_corridors=corridors["biomass"],
             nyears=nyears,
         )
 
     if options["ammonia"]:
-        add_ammonia(n, costs, pop_layout, spatial, cf_industry)
+        add_ammonia(n, costs, spatial, cf_industry)
 
     if options["methanol"]:
-        add_methanol(n, costs, options=options, spatial=spatial, pop_layout=pop_layout)
+        add_methanol(
+            n,
+            costs,
+            options=options,
+            spatial=spatial,
+            cf_industry=cf_industry,
+        )
 
     if options["industry"]:
         add_industry(
             n=n,
             costs=costs,
             industrial_demand_file=inputs.industrial_demand,
-            pop_layout=pop_layout,
-            pop_weighted_energy_totals=pop_weighted_energy_totals,
+            industrial_electricity_profiles_file=inputs.industrial_electricity_profiles,
             options=options,
             spatial=spatial,
             cf_industry=cf_industry,
-            investment_year=current_horizon,
+            current_horizon=current_horizon,
+            sector_ratios_file=inputs.industry_sector_ratios,
+            industrial_production_file=inputs.industrial_production,
         )
 
     if options["shipping"]:
@@ -6707,22 +7674,20 @@ def main(
             n=n,
             costs=costs,
             shipping_demand_file=inputs.shipping_demand,
-            pop_layout=pop_layout,
             pop_weighted_energy_totals=pop_weighted_energy_totals,
             options=options,
             spatial=spatial,
-            investment_year=current_horizon,
+            current_horizon=current_horizon,
         )
 
     if options["aviation"]:
         add_aviation(
             n=n,
             costs=costs,
-            pop_layout=pop_layout,
             pop_weighted_energy_totals=pop_weighted_energy_totals,
             options=options,
             spatial=spatial,
-            investment_year=investment_year,
+            investment_year=current_horizon,
         )
 
     if options["heating"]:
@@ -6732,7 +7697,6 @@ def main(
         add_agriculture(
             n,
             costs,
-            pop_layout,
             pop_weighted_energy_totals,
             current_horizon,
             options,
@@ -6741,6 +7705,28 @@ def main(
 
     if options["dac"]:
         add_dac(n, costs, spatial)
+
+    if options["rock_weathering"]["enable"]:
+        add_rock_weathering(
+            n,
+            costs,
+            spatial,
+            options,
+            inputs.carbon_dioxide_removal_land_rock_weathering,
+        )
+
+    if options["biochar"]["enable"]:
+        add_biochar(
+            n, costs, spatial, options, inputs.carbon_dioxide_removal_land_biochar
+        )
+
+    if options["afforestation"]["enable"]:
+        add_afforestation(
+            n, costs, spatial, options, inputs.afforestation_potentials, nyears
+        )
+
+    if options["perennials"]["enable"]:
+        add_perennials(n, costs, spatial, options, inputs.biomass_potentials)
 
     if not options["electricity_transmission_grid"]:
         decentral(n)
@@ -6752,19 +7738,24 @@ def main(
         add_co2_network(
             n,
             costs,
+            corridors["CO2"],
             co2_network_cost_factor=options["co2_network_cost_factor"],
             co2_liquefaction=options["co2_network_liquefaction"],
         )
 
     if options["allam_cycle_gas"]:
-        add_allam_gas(n, costs, pop_layout=pop_layout, spatial=spatial)
+        add_allam_gas(n, costs, spatial=spatial)
 
     if options["electricity_distribution_grid"]:
         insert_electricity_distribution_grid(
-            n, costs, options, pop_layout, inputs.solar_rooftop_potentials
+            n,
+            costs,
+            options,
+            inputs.solar_rooftop_potentials,
+            params.renewable["solar"]["resource"]["dc_ac_ratio"],
         )
 
-    if options["enhanced_geothermal"].get("enable", False):
+    if options["enhanced_geothermal"]["enable"]:
         logger.info("Adding Enhanced Geothermal Systems (EGS).")
         add_enhanced_geothermal(
             n,
@@ -6799,8 +7790,4 @@ def main(
         )
         n.remove("Line", idx)
 
-    first_year_myopic = (
-        foresight in ["myopic", "perfect"] and params.horizons[0] == current_horizon
-    )
-    if options["cluster_heat_buses"] and not first_year_myopic:
-        cluster_heat_buses(n)
+    logger.info("Completed sector components")

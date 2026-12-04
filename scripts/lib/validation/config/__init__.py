@@ -14,6 +14,8 @@ to get IDE support without additional configuration.
 import copy
 import pathlib
 import re
+import warnings
+from functools import reduce
 
 from pydantic import ValidationError
 from ruamel.yaml import YAML
@@ -108,6 +110,38 @@ def _config_path(config: dict, loc: tuple) -> str:
     return ".".join(path) or "<root>"
 
 
+#: Deprecated config keys and the keys that take over their value. Remove an
+#: entry one release after adding it.
+DEPRECATED_KEYS: dict[str, list[str]] = {
+    "sector.tes": ["sector.ttes", "sector.district_heating.ptes.enable"],
+}
+
+
+def migrate_deprecated_keys(config: dict) -> None:
+    """
+    Move values of deprecated keys in place to the keys that replace them.
+
+    Apply it to each raw config and scenario override, since scripts read the
+    raw config and not the validated model.
+
+    Parameters
+    ----------
+    config : dict
+        Config or scenario override.
+    """
+    for old, new in DEPRECATED_KEYS.items():
+        *parents, key = old.split(".")
+        section = reduce(lambda d, k: d.get(k, {}), parents, config)
+        if key not in section:
+            continue
+        value = section.pop(key)
+        msg = f"`{old}` is deprecated and will be removed in the next release. Its value is used for `{'`, `'.join(new)}` instead."
+        warnings.warn(msg, FutureWarning)
+        for path in new:
+            *parents, key = path.split(".")
+            reduce(lambda d, k: d.setdefault(k, {}), parents, config)[key] = value
+
+
 def normalize_config(config: dict, validated: ConfigSchema) -> None:
     """Normalize config values in place (e.g., ensure planning_horizons is a list)."""
     config["planning_horizons"] = validated.planning_horizons
@@ -167,7 +201,8 @@ def _write_defaults_yaml(path: str, config: ConfigSchema, defaults: dict) -> Non
     def str_representer(dumper, data):
         """Use block style for multiline, quotes for special chars, plain otherwise."""
         TAG = "tag:yaml.org,2002:str"
-        data = str(data)  # Ensure it's a plain string (not e.g. Path)
+        # Plain string; Paths with "/" on every OS
+        data = data.as_posix() if isinstance(data, pathlib.PurePath) else str(data)
         if "\n" in data:
             return dumper.represent_scalar(TAG, data, style="|")
         if data == "" or any(c in data for c in ":{}[]&*#?|-<>=!%@"):
@@ -193,7 +228,7 @@ def _write_defaults_yaml(path: str, config: ConfigSchema, defaults: dict) -> Non
         data.yaml_set_comment_before_after_key(key, before=f"\ndocs in {docs_url}")
 
     # Write to file
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         yaml_writer.dump(data, f)
 
 
@@ -342,7 +377,7 @@ def generate_config_schema(path: str = "config/schema.{configname}.json") -> dic
     schema = remove_nested_titles(schema)
     schema = remove_object_type(schema)
     schema = convert_rst_to_markdown(schema)
-    with open(path.format(configname=config._name), "w") as f:
+    with open(path.format(configname=config._name), "w", encoding="utf-8") as f:
         json.dump(schema, f, indent=2)
         f.write("\n")
     return schema
@@ -351,7 +386,9 @@ def generate_config_schema(path: str = "config/schema.{configname}.json") -> dic
 __all__ = [
     "ConfigSchema",
     "SPLIT_CONFIG_FILES",
+    "DEPRECATED_KEYS",
     "validate_config",
+    "migrate_deprecated_keys",
     "find_invalid_entries",
     "validate_scenarios",
     "normalize_config",
