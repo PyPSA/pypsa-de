@@ -675,16 +675,17 @@ def _get_capacities(n, region, cap_func, cap_string="Capacity|"):
     # Q!: Not counting PHS here, because it is a true storage,
     # as opposed to hydro
 
-    # var[cap_string + "Electricity|Hydrogen|CC"] =
-    # ! Not implemented
-    # var[cap_string + "Electricity|Hydrogen|OC"] =
-    # Q: "H2-turbine"
-    # Q: What about retrofitted gas power plants? -> Lisa
     var[cap_string + "Electricity|Hydrogen|CC"] = capacities_electricity.reindex(
         [
             "H2 CCGT",
             "urban central H2 CHP",
             "H2 retrofit CCGT",
+            "urban central H2 retrofit CHP",
+        ]
+    ).sum()    
+    var[cap_string + "Electricity|Hydrogen|CHP"] = capacities_electricity.reindex(
+        [
+            "urban central H2 CHP",
             "urban central H2 retrofit CHP",
         ]
     ).sum()
