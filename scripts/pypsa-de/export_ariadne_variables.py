@@ -20,7 +20,6 @@ from scripts._helpers import (
     mock_snakemake,
     set_scenario_config,
 )
-from scripts.add_electricity import calculate_annuity
 
 pypsa.options.params.statistics.round = 10
 logger = logging.getLogger(__name__)
@@ -395,7 +394,7 @@ def add_system_cost_rows(n):
 
         for idx, discount_rate in zip([decentral_idx, not_decentral_idx], [0.04, 0.07]):
             df.loc[idx, "annuity"] = (
-                calculate_annuity(df.loc[idx, "lifetime"], discount_rate)
+                pypsa.costs.annuity(df.loc[idx, "lifetime"], discount_rate)
                 * df.loc[idx, "onight_cost"]
             )
 
@@ -464,7 +463,7 @@ def get_system_cost(n, region):
 
     # Assuming 40 years lifetime, 7% discount rate
     grid_capex = pd.Series(
-        data=calculate_annuity(40, 0.07)
+        data=pypsa.costs.annuity(40, 0.07)
         * 5
         * baseyear_grid_invest.values,  # yearly invest for 5 years
         index=baseyear_grid_invest.index.str.replace(
@@ -521,7 +520,7 @@ def get_system_cost(n, region):
             var_name + "Electricity|Transmission and Distribution"
         ]
         var[var_name + "Hydrogen"] += grid_var[var_name + "Hydrogen|Transmission"]
-        if var_name + "Gas|Transmission" in grid_var.keys():
+        if var_name + "Gas|Transmission" in grid_var:
             var[var_name + "Gas"] += grid_var[var_name + "Gas|Transmission"]
 
     return pd.concat(
@@ -907,7 +906,7 @@ def _get_capacities(n, region, cap_func, cap_string="Capacity|"):
         secondary_heat_idxs = [
             idx
             for idx in capacities_central_heat.index
-            if any([tech in idx for tech in secondary_heat_techs])
+            if any(tech in idx for tech in secondary_heat_techs)
         ]
         capacities_central_heat[secondary_heat_idxs] = 0
 
@@ -5618,7 +5617,7 @@ if __name__ == "__main__":
     if "snakemake" not in globals():
         snakemake = mock_snakemake(
             "export_ariadne_variables",
-            run="KN2045_Bal_v5",
+            run="KN2045_Mix",
         )
     configure_logging(snakemake)
     set_scenario_config(snakemake)
@@ -5670,12 +5669,8 @@ if __name__ == "__main__":
     # Load data
     _networks = [pypsa.Network(fn) for fn in snakemake.input.networks]
 
-    costs = list(
-        map(
-            lambda _costs: load_costs(_costs).multiply(1e-9),  # in bn €
-            snakemake.input.costs,
-        )
-    )
+    costs = [load_costs(fn).multiply(1e-9) for fn in snakemake.input.costs]  # in bn €
+
     modelyears = [fn[-7:-3] for fn in snakemake.input.networks]
     # Hack the transmission projects
     networks = [

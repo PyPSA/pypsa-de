@@ -525,15 +525,6 @@ solving:
             2040: 2.5
             2045: 2.5
             2050: 2.5
-        HVC to air:
-          DE:
-            2020: 0 # all HVC in Germany is either burned or recycled
-            2025: 0
-            2030: 0
-            2035: 0
-            2040: 0
-            2045: 0
-            2050: 0
     limits_capacity_min:
       Generator:
         onwind:

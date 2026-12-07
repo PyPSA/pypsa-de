@@ -43,6 +43,7 @@ rule solve_network:
         ),
         custom_extra_functionality=input_custom_extra_functionality,
         energy_totals_year=config_provider("energy", "energy_totals_year"),
+        co2_budget=config_provider("co2_budget"),
     script:
         scripts("solve_network.py")
 

@@ -1309,7 +1309,15 @@ def force_connection_nep_offshore(
                 n.generators.at[node_off, "p_nom_min"] = 0
                 n.generators.at[node_off, "p_nom"] = 0
 
-            _force_offwind_capacity(n, node_off, dc_power.loc[node])
+            capacity = dc_power.loc[node]
+            n.generators.at[node_off, "p_nom_min"] = capacity
+            p_nom_max = n.generators.at[node_off, "p_nom_max"]
+            if p_nom_max < capacity:
+                logger.warning(
+                    f"NEP offshore capacity {capacity:.0f} MW at {node_off} exceeds the "
+                    f"remaining potential {p_nom_max:.0f} MW. Raising p_nom_max to {capacity:.0f} MW."
+                )
+                n.generators.at[node_off, "p_nom_max"] = capacity
             n.generators.at[node_off, "connection_onight_cost"] = (
                 dc_connection_onight_costs.loc[node]
             )
@@ -1376,25 +1384,18 @@ def force_connection_nep_offshore(
                     f"Assuming all AC projects are connected at locations where other generators exists. That is not the case for {node_off}. Terminating"
                 )
 
-            _force_offwind_capacity(n, node_off, ac_power.loc[node])
+            capacity = ac_power.loc[node]
+            n.generators.at[node_off, "p_nom_min"] = capacity
+            p_nom_max = n.generators.at[node_off, "p_nom_max"]
+            if p_nom_max < capacity:
+                logger.warning(
+                    f"NEP offshore capacity {capacity:.0f} MW at {node_off} exceeds the "
+                    f"remaining potential {p_nom_max:.0f} MW. Raising p_nom_max to {capacity:.0f} MW."
+                )
+                n.generators.at[node_off, "p_nom_max"] = capacity
             n.generators.at[node_off, "connection_onight_cost"] = (
                 ac_connection_onight_costs.loc[node]
             )
-
-
-def _force_offwind_capacity(n, node_off, capacity):
-    """
-    Set the NEP capacity as p_nom_min and raise p_nom_max where the node's
-    remaining potential is smaller, since the project is planned anyway.
-    """
-    n.generators.at[node_off, "p_nom_min"] = capacity
-    p_nom_max = n.generators.at[node_off, "p_nom_max"]
-    if p_nom_max < capacity:
-        logger.warning(
-            f"NEP offshore capacity {capacity:.0f} MW at {node_off} exceeds the "
-            f"remaining potential {p_nom_max:.0f} MW. Raising p_nom_max to {capacity:.0f} MW."
-        )
-        n.generators.at[node_off, "p_nom_max"] = capacity
 
 
 def drop_duplicate_transmission_projects(n):
@@ -1420,9 +1421,9 @@ def scale_capacity(n, scaling, current_horizon):
                {year: {region: {carrier: limit}}}.
     """
     investment_year = current_horizon
-    if investment_year in scaling.keys():
-        for region in scaling[investment_year].keys():
-            for carrier in scaling[investment_year][region].keys():
+    if investment_year in scaling:
+        for region in scaling[investment_year]:
+            for carrier in scaling[investment_year][region]:
                 limit = scaling[investment_year][region][carrier]
                 logger.info(
                     f"Scaling output capacity (bus1) of {carrier} in region {region} to {limit} MW"
