@@ -128,21 +128,7 @@ def define_spatial(nodes: pd.Index, options: dict) -> SimpleNamespace:
         spatial.biogas.locations = ["EU"]
         spatial.biogas.biogas_to_gas = ["EU biogas to gas"]
         spatial.biogas.biogas_to_gas_cc = ["EU biogas to gas CC"]
-
-    if options.get("regional_gas_demand", options["gas_network"]) or options.get(
-        "co2_spatial", options["co2_network"]
-    ):
-        spatial.gas.industry = nodes + " gas for industry"
-        spatial.gas.industry_cc = nodes + " gas for industry CC"
-    else:
-        spatial.gas.industry = ["gas for industry"]
-        spatial.gas.industry_cc = ["gas for industry CC"]
-
     if options["gas_network"]:
-        if ~options["regional_gas_demand"]:
-            logger.warning(
-                "Gas network requires regional gas demand. Please check config['sector']['regional_gas_demand']"
-            )
         spatial.gas.nodes = nodes + " gas"
         spatial.gas.locations = nodes
     else:
@@ -3042,17 +3028,7 @@ def add_land_transport(
 
     # read in transport demand in units driven km [100 km]
     transport = pd.read_csv(transport_demand_file, index_col=0, parse_dates=True)
-    # transport growth factor
-    demand_factor = get(options["land_transport_demand_factor"], current_horizon)
-    if demand_factor != 1:
-        logger.warning(
-            f"Changing land transport demand by {demand_factor * 100 - 100:+.2f}%."
-        )
-
-    transport = demand_factor * transport
-
     number_cars = pd.read_csv(transport_data_file, index_col=0)["number cars"]
-    number_cars = demand_factor * number_cars
     avail_profile = pd.read_csv(avail_profile_file, index_col=0, parse_dates=True)
     dsm_profile = pd.read_csv(dsm_profile_file, index_col=0, parse_dates=True)
 
@@ -5524,10 +5500,7 @@ def add_industry(
 
     gas_demand = industrial_demand.loc[nodes, "methane"] / nhours
 
-    if options["gas_network"] or options["regional_gas_demand"]:
-        spatial_gas_demand = gas_demand.rename(index=lambda x: x + " gas for industry")
-    else:
-        spatial_gas_demand = gas_demand.sum()
+    spatial_gas_demand = gas_demand.rename(index=lambda x: x + " gas for industry")
 
     n.add(
         "Load",

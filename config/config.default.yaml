@@ -892,7 +892,6 @@ sector:
   shipping_lng_methane_slip: 0.031
   shipping_methane_gwp100: 25.0
   aviation_demand_factor: 1.0
-  land_transport_demand_factor: 1.
   HVC_demand_factor: 1.0
   time_dep_hp_cop: true
   heat_pump_sink_T_individual_heating: 55.0
@@ -1096,7 +1095,6 @@ sector:
       min_degree: 1
       max_offshore_distance: .inf
   gas_network: false
-  regional_gas_demand: false
   H2_retrofit: false
   H2_retrofit_capacity_per_CH4: 0.6
   gas_network_connectivity_upgrade: 1
@@ -1210,9 +1208,6 @@ industry:
   MWh_NH3_per_MWh_H2_cracker: 1.46
   NH3_process_emissions: 24.5
   petrochemical_process_emissions: 25.5
-  steam_biomass_fraction: 1.0
-  steam_hydrogen_fraction: 0
-  steam_electricity_fraction: 0
   HVC_primary_fraction:
     2020: 0.88
     2025: 0.85
@@ -1267,7 +1262,6 @@ industry:
   reference_year: 2023
   oil_refining_emissions: 0.013
   temporal_electricity_industry_load: true
-  gas_compression_losses: 0.04
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#costs_cf
 
 costs:
@@ -1326,10 +1320,6 @@ clustering:
       investment: mean
       onight_cost: mean
       connection_onight_cost: mean
-    lines:
-      onight_cost: mean
-    one_ports:
-      onight_cost: mean
     buses: {}
   temporal:
     averaging: false
