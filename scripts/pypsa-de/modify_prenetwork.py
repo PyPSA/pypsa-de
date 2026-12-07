@@ -1410,6 +1410,14 @@ def drop_duplicate_transmission_projects(n):
     n.remove("Line", to_drop)
 
 
+def drop_hvc_to_air_in_de(n):
+    logger.info("Dropping German HVC-to-air links")
+    to_drop = n.links.index[
+        n.links.index.str.startswith("DE") & (n.links.carrier == "HVC to air")
+    ]
+    n.remove("Link", to_drop)
+
+
 def scale_capacity(n, scaling, current_horizon):
     """
     Scale the output capacity of energy system links based on predefined scaling limits.
@@ -1655,6 +1663,8 @@ def main(n, inputs, params, costs, current_horizon: int) -> pypsa.Network:
 
     if current_horizon in params.deactivate_early_transmission_expansion:
         deactivate_early_transmission_expansion(n, current_horizon)
+
+    drop_hvc_to_air_in_de(n)
 
     logger.info("Completed PyPSA-DE modifications for horizon %s.", current_horizon)
     return n
