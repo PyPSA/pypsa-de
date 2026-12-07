@@ -258,11 +258,11 @@ def geocode_locations(df):
     try:
         from geopy.extra.rate_limiter import RateLimiter
         from geopy.geocoders import Nominatim
-    except ImportError:
+    except ImportError as e:
         raise ModuleNotFoundError(
             "Optional dependency 'geopy' not found."
             "Install via 'conda install -c conda-forge geopy'"
-        )
+        ) from e
 
     locator = Nominatim(user_agent=str(uuid.uuid4()))
     geocode = RateLimiter(locator.geocode, min_delay_seconds=2)
@@ -440,7 +440,7 @@ def create_border_crossing(wkn, onshore_regions, regions_offshore):
 
     # Handle MultiPolygon case
     if de.geom_type == "MultiPolygon":
-        largest_polygon = sorted(list(de.geoms), key=lambda x: x.area, reverse=True)[0]
+        largest_polygon = sorted(de.geoms, key=lambda x: x.area, reverse=True)[0]
         de_border = largest_polygon.exterior
     else:
         de_border = de.exterior

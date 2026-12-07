@@ -380,14 +380,14 @@ def plot_nodal_elec_balance(
     nodal_balance,
     tech_colors,
     savepath,
-    carriers=["AC", "low voltage"],
+    carriers=None,
     start_date="01-01 00:00:00",
     end_date="12-31 23:00:00",
-    regions=["DE"],
+    regions=None,
     model_run="Model run",
     c1_groups=c1_groups,
     c1_groups_name=c1_groups_name,
-    loads=["electricity", "industry electricity", "agriculture electricity"],
+    loads=None,
     plot_lmps=True,
     plot_loads=True,
     resample=None,
@@ -399,6 +399,8 @@ def plot_nodal_elec_balance(
     ylabel="total electricity balance [GW]",
     title="Electricity balance",
 ):
+    if carriers is None:
+        carriers = ["AC", "low voltage"]
     if german_carriers:
         import_label = "Stromimport"
         export_label = "Stromexport"
@@ -552,13 +554,13 @@ def plot_nodal_elec_balance(
             df["Electricity trade"].where(df["Electricity trade"] > 0).fillna(0)
         )
     except KeyError:
-        print("Skipping Electricity import because it is too small")
+        logger.info("Skipping Electricity import because it is too small")
     try:
         df_neg[export_label] = (
             df["Electricity trade"].where(df["Electricity trade"] < 0).fillna(0)
         )
     except KeyError:
-        print("Skipping Electricity export because it is too small")
+        logger.info("Skipping Electricity export because it is too small")
     df_pos = df_pos.drop(columns=["Electricity trade"], errors="ignore")
     df_pos = df_pos.rename(columns={"urban central H2 CHP": "H2 CHP"})
     df_pos["other"] = df_pos.drop(columns=preferred_order_pos, errors="ignore").sum(
@@ -616,13 +618,15 @@ def plot_nodal_elec_balance(
     # explicitly filter out duplicate labels
     handles, labels = ax.get_legend_handles_labels()
     filtered_handles_labels = [
-        (h, l) for h, l in zip(handles, labels) if not l.startswith("out_")
+        (handle, label)
+        for handle, label in zip(handles, labels)
+        if not label.startswith("out_")
     ]
     handles, labels = zip(*filtered_handles_labels)
 
     if nice_names & (not german_carriers):
         nice_names_dict = network.carriers.nice_name.to_dict()
-        labels = [nice_names_dict.get(l, l) for l in labels]
+        labels = [nice_names_dict.get(label, label) for label in labels]
 
     # rescale the y-axis
     ax.set_ylim([1.05 * df_neg.sum(axis=1).min(), 1.05 * df_pos.sum(axis=1).max()])
@@ -630,7 +634,7 @@ def plot_nodal_elec_balance(
     # Get all handles and labels
     handles, labels = ax.get_legend_handles_labels()
     if german_carriers:
-        labels = [carriers_in_german.get(l, l) for l in labels]
+        labels = [carriers_in_german.get(label, label) for label in labels]
 
     # Split into "Erzeugung" and "Verbrauch"
     erzeugung_handles = handles[:17]
@@ -732,14 +736,14 @@ def plot_nodal_heat_balance(
     nodal_balance,
     tech_colors,
     savepath,
-    carriers=["AC", "low voltage"],
+    carriers=None,
     start_date="01-01 00:00:00",
     end_date="12-31 23:00:00",
-    regions=["DE"],
+    regions=None,
     model_run="Model run",
     c1_groups=c1_groups,
     c1_groups_name=c1_groups_name,
-    loads=["electricity", "industry electricity", "agriculture electricity"],
+    loads=None,
     plot_lmps=True,
     plot_loads=True,
     resample=None,
@@ -751,6 +755,10 @@ def plot_nodal_heat_balance(
     ylabel="total electricity balance [GW]",
     title="Electricity balance",
 ):
+    if carriers is None:
+        carriers = ["AC", "low voltage"]
+    if loads is None:
+        loads = ["electricity", "industry electricity", "agriculture electricity"]
     start_date = str(network.generators_t.p.index[0])[:4] + "-" + start_date
     end_date = str(network.generators_t.p.index[-1])[:4] + "-" + end_date
 
@@ -844,16 +852,18 @@ def plot_nodal_heat_balance(
     # explicitly filter out duplicate labels
     handles, labels = ax.get_legend_handles_labels()
     filtered_handles_labels = [
-        (h, l) for h, l in zip(handles, labels) if not l.startswith("out_")
+        (handle, label)
+        for handle, label in zip(handles, labels)
+        if not label.startswith("out_")
     ]
     handles, labels = zip(*filtered_handles_labels)
 
     if nice_names & (not german_carriers):
         nice_names_dict = network.carriers.nice_name.to_dict()
-        labels = [nice_names_dict.get(l, l) for l in labels]
+        labels = [nice_names_dict.get(label, label) for label in labels]
 
     if german_carriers:
-        labels = [carriers_in_german.get(l, l) for l in labels]
+        labels = [carriers_in_german.get(label, label) for label in labels]
 
     # rescale the y-axis
     ax.set_ylim([1.05 * df_neg.sum(axis=1).min(), 1.05 * df_pos.sum(axis=1).max()])
@@ -880,7 +890,9 @@ def plot_nodal_heat_balance(
     return fig
 
 
-def plot_stacked_area_steplike(ax, df, colors={}):
+def plot_stacked_area_steplike(ax, df, colors=None):
+    if colors is None:
+        colors = {}
     if isinstance(colors, pd.Series):
         colors = colors.to_dict()
 
@@ -906,13 +918,17 @@ def plot_energy_balance_timeseries(
     time=None,
     ylim=None,
     resample=None,
-    rename={},
-    preferred_order=[],
+    rename=None,
+    preferred_order=None,
     ylabel="",
-    colors={},
+    colors=None,
     threshold=0,
     dir="",
 ):
+    if rename is None:
+        rename = {}
+    if colors is None:
+        colors = {}
     if time is not None:
         df = df.loc[time]
 
@@ -1010,7 +1026,7 @@ def plot_storage(
     model_run="Model run",
     start_date="01-01 00:00:00",
     end_date="12-31 23:00:00",
-    regions=["DE"],
+    regions=None,
 ):
     # State of charge [per unit of max] (all stores and storage units)
     # Ratio of total generation of max state of charge
@@ -1155,13 +1171,19 @@ def plot_price_duration_curve(
     year_colors,
     savepath,
     years,
-    carriers=["AC", "low voltage"],
+    carriers=None,
     aggregate=True,
     model_run="Model run",
-    regions=["DE"],
-    y_lim_values=[-50, 300],
+    regions=None,
+    y_lim_values=None,
     language="english",
 ):
+    if carriers is None:
+        carriers = ["AC", "low voltage"]
+    if regions is None:
+        regions = ["DE"]
+    if y_lim_values is None:
+        y_lim_values = [-50, 300]
     fig, ax = plt.subplots(ncols=1, nrows=1, figsize=(8, 6))
 
     for i, n in enumerate(networks.values()):
@@ -1216,12 +1238,18 @@ def plot_price_duration_hist(
     year_colors,
     savepath,
     years,
-    carriers=["AC", "low voltage"],
+    carriers=None,
     aggregate=True,
     model_run="Model run",
-    regions=["DE"],
-    x_lim_values=[-50, 300],
+    regions=None,
+    x_lim_values=None,
 ):
+    if carriers is None:
+        carriers = ["AC", "low voltage"]
+    if regions is None:
+        regions = ["DE"]
+    if x_lim_values is None:
+        x_lim_values = [-50, 300]
     fig, axes = plt.subplots(ncols=1, nrows=len(years), figsize=(8, 3 * len(years)))
     axes = axes.flatten()
 
@@ -1266,7 +1294,7 @@ def plot_backup_capacity(
 
     df_all = pd.DataFrame()
 
-    for year in networks.keys():
+    for year in networks:
         n = networks[year]
 
         electricity_cap = (
@@ -1386,7 +1414,7 @@ def plot_backup_generation(
 
     df_all = pd.DataFrame()
 
-    for year in networks.keys():
+    for year in networks:
         n = networks[year]
 
         electricity_supply_de = (
@@ -2785,14 +2813,10 @@ if __name__ == "__main__":
 
     # Load costs (needed for modification)
 
-    costs = list(
-        map(
-            lambda _costs: load_costs(
-                _costs,
-            ).multiply(1e-9),  # in bn EUR
-            snakemake.input.costs,
-        )
-    )
+    costs = [
+        load_costs(cost).multiply(1e-9)  # in bn EUR
+        for cost in snakemake.input.costs
+    ]
 
     # Load exported variables
     df_full = (

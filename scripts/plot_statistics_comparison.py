@@ -48,8 +48,9 @@ def plot_static_comparison(df, ax, stacked=False):
     df = df.rename(index=rename_techs).groupby(["component", "carrier"]).sum()
     carriers = df.index.get_level_values("carrier")
     if not carriers.difference(tech_colors.index).empty:
-        print(
-            f"Missing colors for carrier: {carriers.difference(tech_colors.index).values}\n Dark grey used instead."
+        logger.warning(
+            "Missing colors for carrier: %s. Dark grey used instead.",
+            carriers.difference(tech_colors.index).values,
         )
     c = carriers.map(lambda x: tech_colors.get(x, "#808080"))
     df = df.pipe(rename_index).T
@@ -78,8 +79,8 @@ def read_csv(input, output):
         )
         # get plot label and drop from index
         df.columns = df.columns.droplevel(1)
-    except Exception as e:
-        print(f"Error reading csv file for {output}: {e}")
+    except Exception:
+        logger.exception("Error reading csv file for %s", output)
         df = pd.DataFrame()
     return df
 
@@ -100,7 +101,7 @@ if __name__ == "__main__":
     tech_colors = pd.Series(snakemake.params.plotting["tech_colors"])
     conversion = pd.Series(snakemake.params.statistics)
 
-    for output in snakemake.output.keys():
+    for output in snakemake.output.keys():  # noqa: SIM118
         if "touch" in output:
             with open(snakemake.output.barplots_touch, "a"):
                 pass

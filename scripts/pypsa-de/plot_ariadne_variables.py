@@ -1,3 +1,5 @@
+import logging
+
 import matplotlib
 
 matplotlib.use("Agg")
@@ -10,6 +12,8 @@ from scripts._helpers import (
     mock_snakemake,
     set_scenario_config,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def plot_trade(
@@ -495,10 +499,7 @@ def secondary_energy_plot(ddf, name="Secondary Energy"):
 
     # Simplify variable names
     df.index = pd.Index(
-        map(
-            lambda x: x[(x.find("|") + 1) :],
-            df.index,
-        ),
+        (x[(x.find("|") + 1) :] for x in df.index),
         name=df.index.names[0],
     )
 
@@ -543,10 +544,7 @@ def ariadne_subplot(
 
     # Simplify variable names
     df.columns = pd.Index(
-        map(
-            lambda x: x[(x.find("|") + 1) :],
-            df.columns,
-        ),
+        (x[(x.find("|") + 1) :] for x in df.columns),
         name=df.columns.names[0],
     )
 
@@ -605,9 +603,7 @@ def within_plot(
 
     n = df.shape[1]
     if n == 0:
-        print(
-            f"Warning! Apparently the variables required for this plot (({title}) are missing."
-        )
+        logger.warning("Variables required for plot %s are missing.", title)
         fig = plt.figure()
         plt.title(
             f"Warning! Apparently the variables required for this plot ({title}) are missing."
@@ -874,7 +870,7 @@ if __name__ == "__main__":
         val = df.loc["Final Energy|Industry excl Non-Energy Use|Hydrogen", 2025]
         df.loc["Final Energy|Industry excl Non-Energy Use|Hydrogen", 2025] = 0
         df.loc["Final Energy|Hydrogen", 2025] = 0
-        print("WARNING! NEGATIVE HYDROGEN DEMAND IN INDUSTRY IN 2025! ", val)
+        logger.warning("Negative hydrogen demand in industry in 2025: %s", val)
     side_by_side_plot(
         df,
         dfremind,

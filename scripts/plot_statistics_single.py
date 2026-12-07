@@ -29,8 +29,9 @@ def plot_static_single(ds, ax):
     ds = ds.dropna()
     carriers = ds.index.get_level_values("carrier").map(rename_techs)
     if not carriers.difference(tech_colors.index).empty:
-        print(
-            f"Missing colors for carrier: {carriers.difference(tech_colors.index).values}\n Dark grey used instead."
+        logger.warning(
+            "Missing colors for carrier: %s. Dark grey used instead.",
+            carriers.difference(tech_colors.index).values,
         )
     c = carriers.map(lambda x: tech_colors.get(x, "#808080"))
     ds = ds.pipe(rename_index)
@@ -43,8 +44,8 @@ def read_csv(input):
     try:
         df = pd.read_csv(input, skiprows=2)
         df = df.set_index(["component", "carrier"]).iloc[:, 0]
-    except Exception as e:
-        print(f"An error occurred reading file {input}: {e}")
+    except Exception:
+        logger.exception("An error occurred reading file %s", input)
         df = pd.DataFrame()
     return df
 
@@ -70,7 +71,7 @@ if __name__ == "__main__":
     tech_colors = pd.Series(snakemake.params.plotting["tech_colors"])
     conversion = pd.Series(snakemake.params.statistics)
 
-    for output in snakemake.output.keys():
+    for output in snakemake.output.keys():  # noqa: SIM118
         if "touch" in output:
             with open(snakemake.output.barplots_touch, "a"):
                 pass
