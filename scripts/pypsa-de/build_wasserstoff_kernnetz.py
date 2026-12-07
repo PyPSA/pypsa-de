@@ -330,7 +330,7 @@ def geocode_locations(df):
     locations.point = locations.apply(
         lambda row: Point(
             MANUAL_ADDRESSES.get(row.location)
-            if row.location in MANUAL_ADDRESSES.keys()
+            if row.location in MANUAL_ADDRESSES
             else row.point
         ),
         axis=1,

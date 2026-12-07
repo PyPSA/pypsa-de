@@ -442,7 +442,7 @@ def plot_nodal_elec_balance(
     ## summaris low contributing carriers according to their sum over the period (threshold in GWh)
     techs_below_threshold = nb.columns[nb.abs().sum() < threshold].tolist()
     if techs_below_threshold:
-        other = {tech: "other" for tech in techs_below_threshold}
+        other = dict.fromkeys(techs_below_threshold, "other")
         rename.update(other)
         tech_colors["other"] = "grey"
 
@@ -776,7 +776,7 @@ def plot_nodal_heat_balance(
     ## summaris low contributing carriers according to their sum over the period (threshold in GWh)
     techs_below_threshold = nb.columns[nb.abs().sum() < threshold].tolist()
     if techs_below_threshold:
-        other = {tech: "other" for tech in techs_below_threshold}
+        other = dict.fromkeys(techs_below_threshold, "other")
         rename.update(other)
         tech_colors["other"] = "grey"
 
@@ -922,7 +922,7 @@ def plot_energy_balance_timeseries(
     techs_below_threshold = df.columns[df.abs().max() < threshold].tolist()
 
     if techs_below_threshold:
-        other = {tech: "other" for tech in techs_below_threshold}
+        other = dict.fromkeys(techs_below_threshold, "other")
         rename.update(other)
         colors["other"] = "grey"
 
@@ -2032,7 +2032,7 @@ def plot_h2_map_de(
             .sort_values(ascending=False)[5:]
             .index.tolist()
         )
-        replacement_dict = {value: "other" for value in others}
+        replacement_dict = dict.fromkeys(others, "other")
         bus_sizes = bus_sizes.rename(index=replacement_dict, level=1)
         bus_sizes = bus_sizes.groupby(level=[0, 1]).sum()
         carriers = bus_sizes.index.get_level_values(1).unique().tolist()
