@@ -29,13 +29,6 @@ all,offwind-dc-connection-underground,FOM,0.35,%/year,Hagspiel et al. (2014): do
 all,offwind-ac-connection-submarine,FOM,0.35,%/year,Hagspiel et al. (2014): doi:10.1016/j.energy.2014.01.025-table A.2,copied from HVDC submarine
 all,offwind-ac-connection-underground,FOM,0.35,%/year,Hagspiel et al. (2014): doi:10.1016/j.energy.2014.01.025-table A.2,copied from HVDC submarine
 all,hydrogen storage underground,investment,0.67,EUR2025/kWh,Langfristszenarien Szenario 045-Strom
-2020,Fischer-Tropsch,efficiency,0.653,per unit,1/hydrogen-input,should be fixed in technology-data
-2025,Fischer-Tropsch,efficiency,0.678,per unit,1/hydrogen-input,should be fixed in technology-data
-2030,Fischer-Tropsch,efficiency,0.704,per unit,1/hydrogen-input,should be fixed in technology-data
-2035,Fischer-Tropsch,efficiency,0.718,per unit,1/hydrogen-input,should be fixed in technology-data
-2040,Fischer-Tropsch,efficiency,0.734,per unit,1/hydrogen-input,should be fixed in technology-data
-2045,Fischer-Tropsch,efficiency,0.743,per unit,1/hydrogen-input,should be fixed in technology-data
-2050,Fischer-Tropsch,efficiency,0.754,per unit,1/hydrogen-input,should be fixed in technology-data
 2020,onwind,investment,1674.91,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
 2025,onwind,investment,1612.74,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
 2030,onwind,investment,1550.57,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
