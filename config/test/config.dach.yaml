@@ -14,7 +14,7 @@ countries: ['DE', 'AT', 'CH']
 
 snapshots:
   start: "2013-03-01"
-  end: "2013-03-08"
+  end: "2013-03-08 00:00"
 
 atlite:
   default_cutout: dach-03-2013-sarah3-era5
