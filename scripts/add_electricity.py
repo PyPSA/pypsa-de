@@ -1096,7 +1096,7 @@ def attach_storageunits(
             carrier=carrier,
             p_nom_extendable=True,
             capital_cost=costs.at[carrier, "capital_cost"],
-            onight_costs=costs.at[carrier, "investment"],
+            onight_cost=costs.at[carrier, "investment"],
             marginal_cost=costs.at[carrier, "marginal_cost"],
             efficiency_store=efficiency_store,
             efficiency_dispatch=efficiency_dispatch,

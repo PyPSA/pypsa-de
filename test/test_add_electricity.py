@@ -52,6 +52,7 @@ def test_attach_storageunits_energy_basis():
     costs = pd.DataFrame(
         {
             "capital_cost": {"iron-air": 157959.0, "battery": 60630.0},
+            "investment": {"iron-air": 1234.0, "battery": 567.0},
             "marginal_cost": {"iron-air": 0.0, "battery": 0.0},
             "lifetime": {"iron-air": 17.5, "battery": 17.5},
             "efficiency": {
@@ -72,6 +73,7 @@ def test_attach_storageunits_energy_basis():
     iron_air = su.loc["iron-air"]
     np.testing.assert_allclose(iron_air.max_hours * iron_air.efficiency_dispatch, 100)
     np.testing.assert_allclose(iron_air.capital_cost, 157959.0)
+    np.testing.assert_allclose(iron_air.onight_cost, 1234.0)
 
     # Stored-basis carriers must be left alone, despite efficiency_dispatch < 1.
     np.testing.assert_allclose(su.loc["battery"].max_hours, 6)
@@ -82,6 +84,11 @@ def test_attach_stores_energy_basis():
     costs = pd.DataFrame(
         {
             "capital_cost": {
+                "iron-air battery": 1000.0,
+                "iron-air battery charge": 0.0,
+                "iron-air battery discharge": 0.0,
+            },
+            "investment": {
                 "iron-air battery": 1000.0,
                 "iron-air battery charge": 0.0,
                 "iron-air battery discharge": 0.0,
@@ -101,6 +108,7 @@ def test_attach_stores_energy_basis():
     attach_stores(n, costs, n.buses.index, ["iron-air"])
 
     np.testing.assert_allclose(n.stores.capital_cost, 630.0)
+    np.testing.assert_allclose(n.stores.onight_cost, 630.0)
 
 
 def test_estimate_efficiency():
@@ -151,7 +159,12 @@ def test_attach_hydro_max_hours(tmp_path, method, expected):
         index=["AA0 hydro", "BB0 hydro", "BB1 hydro"],
     )
     costs = pd.DataFrame(
-        {"CO2 intensity": 0.0, "capital_cost": 0.0, "marginal_cost": 0.0},
+        {
+            "CO2 intensity": 0.0,
+            "capital_cost": 0.0,
+            "investment": 0.0,
+            "marginal_cost": 0.0,
+        },
         index=["hydro"],
     )
     totals = pd.DataFrame(
