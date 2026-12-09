@@ -2021,9 +2021,7 @@ def add_electricity_grid_connection(n: pypsa.Network, costs: pd.DataFrame) -> No
         if c in costs.index
     )
     n.generators.loc[gens, "capital_cost"] += costs.at[name, "capital_cost"]
-    n.generators.loc[gens, "connection_onight_cost"] = costs.at[
-        "electricity grid connection", "investment"
-    ]
+    n.generators.loc[gens, "connection_onight_cost"] = costs.at[name, "investment"]
 
 
 def add_h2_gas_infrastructure(
