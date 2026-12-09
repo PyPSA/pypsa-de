@@ -1,4 +1,6 @@
 import logging
+import os
+import sys
 
 import matplotlib
 
@@ -7,6 +9,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
+
+from export_ariadne_variables import EUR20TOEUR25, EUR23TOEUR25
+
 from scripts._helpers import (
     configure_logging,
     mock_snakemake,
@@ -14,6 +20,29 @@ from scripts._helpers import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def convert_reference_currency(df: pd.DataFrame) -> pd.DataFrame:
+    """Convert reference monetary values to EUR2025 and energy prices to MWh."""
+    df = df.copy()
+    units = df.index.get_level_values("Unit")
+    for year, factor in ((2020, EUR20TOEUR25), (2023, EUR23TOEUR25)):
+        mask = units.str.contains(f"EUR{year}", na=False)
+        df.loc[mask] *= factor
+    df.loc[
+        units.str.contains("EUR", na=False) & units.str.endswith("/GJ", na=False)
+    ] *= 3.6
+    df = df.rename(
+        index=lambda unit: (
+            unit.replace("EUR2020", "EUR2025")
+            .replace("EUR2023", "EUR2025")
+            .replace("/GJ", "/MWh")
+            if isinstance(unit, str) and "EUR" in unit
+            else unit
+        ),
+        level="Unit",
+    )
+    return df
 
 
 def plot_trade(
@@ -149,7 +178,7 @@ def plot_elec_trade(
     fig.savefig(savepath, bbox_inches="tight")
 
 
-def plot_Kernnetz(df, savepath=None, currency_year=2020):
+def plot_Kernnetz(df, savepath=None):
     key = "Investment|Energy Supply|Hydrogen|Transmission and Distribution|"
 
     data = {
@@ -183,12 +212,7 @@ def plot_Kernnetz(df, savepath=None, currency_year=2020):
     plotframe = pd.DataFrame(data)
     plotframe.set_index("Kategorie", inplace=True)
 
-    if currency_year == 2023:
-        plotframe.loc["PyPSA"] *= 1.1076
-    elif currency_year == 2020:
-        plotframe.loc["FNB"] /= 1.1076
-    else:
-        raise ValueError("Currency year not supported")
+    plotframe.loc["FNB"] *= EUR23TOEUR25
 
     # Set up the plot
     fig, ax = plt.subplots(1, 2, figsize=(10, 6))
@@ -218,7 +242,7 @@ def plot_Kernnetz(df, savepath=None, currency_year=2020):
         stacked=True,
         ax=ax[0],
         ylim=(0, y_limit),
-        ylabel="Investment (Mrd. €)",
+        ylabel="Investment (Mrd. EUR2025)",
         color=[colors_dict.get(x, "#333333") for x in group1],
     )
     plotframe[group2].plot(
@@ -340,7 +364,7 @@ def plot_NEP_Trassen(df, savepath=None, gleichschaltung=True):
     plotframe.to_csv(snakemake.output.trassenlaenge_csv)
 
 
-def plot_NEP(df, savepath=None, gleichschaltung=True, currency_year=2020):
+def plot_NEP(df, savepath=None, gleichschaltung=True):
     key = "Investment|Energy Supply|Electricity|Transmission|"
 
     data = {
@@ -395,16 +419,7 @@ def plot_NEP(df, savepath=None, gleichschaltung=True, currency_year=2020):
 
     plotframe = pd.DataFrame(data)
 
-    if currency_year == 2023:
-        plotframe["exogen"] *= 1.1076
-        plotframe["endogen"] *= 1.1076
-        plotframe["Übernahme"] *= 1.1076
-
-    elif currency_year == 2020:
-        plotframe["Startnetz"] /= 1.1076
-        plotframe["Zubaunetz"] /= 1.1076
-    else:
-        raise ValueError("Currency year not supported")
+    plotframe[["Startnetz", "Zubaunetz"]] *= EUR23TOEUR25
 
     plotframe.set_index("Kategorie", inplace=True)
     plotframe.loc["Onshore"] = plotframe.loc[
@@ -445,8 +460,8 @@ def plot_NEP(df, savepath=None, gleichschaltung=True, currency_year=2020):
     )
 
     plt.xlabel("Kategorie")
-    plt.ylabel(f"Milliarden EUR{currency_year}")
-    plt.title(f"Investitionen ins Übertragungsnetz in EUR{currency_year}")
+    plt.ylabel("Milliarden EUR2025")
+    plt.title("Investitionen ins Übertragungsnetz in EUR2025")
 
     # Adjust the x-ticks to be between the two bars
     plt.xticks(indices + bar_width / 2, plotframe.index)
@@ -588,7 +603,7 @@ def within_plot(
     select_regex=r"",
     drop_regex=r"",
     write_sum=False,
-    unit="EUR_2020/MWh",
+    unit="EUR2025/MWh",
     **kwargs,
 ):
     df = df.T.copy()
@@ -620,6 +635,7 @@ def within_plot(
         if var in df2.index.get_level_values("Variable"):
             axes[i].plot(df2.T.xs(var, axis=1, level=0), label="REMIND-EU")
         axes[i].set_title(var)
+        axes[i].set_ylabel(df.columns.get_level_values("Unit")[i])
         axes[i].legend()
 
         if write_sum:
@@ -814,6 +830,7 @@ if __name__ == "__main__":
         .groupby(["Variable", "Unit"], dropna=False)
         .sum()
     ).round(5)
+    df = convert_reference_currency(df)
     elec_val_plot(df, savepath=snakemake.output.elec_val_2020)
 
     df.drop(columns=[2020], inplace=True)
@@ -826,7 +843,7 @@ if __name__ == "__main__":
     ).loc[leitmodell, snakemake.params.reference_scenario, "Deutschland"]
     dfremind.index.names = df.index.names
     dfremind.columns = dfremind.columns.astype(int)
-    dfremind = dfremind[df.columns]
+    dfremind = convert_reference_currency(dfremind[df.columns])
 
     side_by_side_plot(
         df,
@@ -1006,6 +1023,7 @@ if __name__ == "__main__":
         dfremind,
         title="All prices",
         savepath=snakemake.output.all_prices,
+        unit="EUR2025 (units vary)",
     )
 
     within_plot(
@@ -1013,7 +1031,7 @@ if __name__ == "__main__":
         dfremind,
         title="Price of carbon",
         savepath=snakemake.output.policy_carbon,
-        unit="EUR/tCO2",
+        unit="EUR2025/t CO2",
     )
 
     within_plot(
@@ -1025,7 +1043,7 @@ if __name__ == "__main__":
         dfremind,
         title="Investment in Energy Supply",
         savepath=snakemake.output.investment_energy_supply,
-        unit="Billionen EUR",
+        unit="billion EUR2025/yr",
         write_sum=True,
     )
 
@@ -1040,9 +1058,7 @@ if __name__ == "__main__":
     plot_NEP(df, savepath=snakemake.output.NEP_plot)
     plot_NEP_Trassen(df, savepath=snakemake.output.NEP_Trassen_plot)
 
-    plot_Kernnetz(
-        df, savepath=snakemake.output.Kernnetz_Investment_plot, currency_year=2020
-    )
+    plot_Kernnetz(df, savepath=snakemake.output.Kernnetz_Investment_plot)
 
     plot_elec_trade(
         df,

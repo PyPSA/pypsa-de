@@ -33,8 +33,42 @@ MW2TW = 1e-6
 t2Mt = 1e-6
 toe_to_MWh = 11.630  # GWh/ktoe OR MWh/toe
 
-
+# Solved networks and exporter calculations use EUR2025; choose 2020 or 2025 for export.
+EXPORT_CURRENCY_YEAR = 2025
 EUR20TOEUR23 = 1.1076
+EUR20TOEUR25 = 1.219
+EUR23TOEUR25 = EUR20TOEUR25 / EUR20TOEUR23
+
+
+def model_currency_units(units: pd.Series) -> pd.Series:
+    """Translate template currency labels to the model's EUR2025 basis."""
+    return units.str.replace("EUR2020", "EUR2025", regex=False)
+
+
+def convert_export_currency(
+    df: pd.DataFrame, value_columns: list[int] | list[str]
+) -> pd.DataFrame:
+    """
+    Convert EUR2025 model values to the selected export currency year.
+
+    Untemplated monetary variables retain an unknown unit, with the currency
+    year marked so full exports can be converted and plotted correctly.
+    """
+    if EXPORT_CURRENCY_YEAR not in (2020, 2025):
+        raise ValueError(f"Unsupported export currency year: {EXPORT_CURRENCY_YEAR}")
+
+    df = df.copy()
+    missing_monetary_unit = (df["Unit"] == "NA") & df["Variable"].str.startswith(
+        ("Investment|", "Price|", "System Cost|", "Total Energy System Cost")
+    )
+    df.loc[missing_monetary_unit, "Unit"] = "NA (EUR2025)"
+    monetary = df["Unit"].str.contains("EUR2025", regex=False, na=False)
+    if EXPORT_CURRENCY_YEAR == 2020:
+        df.loc[monetary, value_columns] = df.loc[monetary, value_columns] / EUR20TOEUR25
+        df.loc[monetary, "Unit"] = df.loc[monetary, "Unit"].str.replace(
+            "EUR2025", "EUR2020", regex=False
+        )
+    return df
 
 
 def domestic_length_factor(n, carriers, region="DE"):
@@ -4252,7 +4286,7 @@ def get_grid_investments(
                 2045: 1.5,
             }
         )
-        / EUR20TOEUR23
+        * EUR23TOEUR25
     )
     var[var_name + "AC|Übernahme|Reactive Power Compensation"] = (
         reactive_power_compensation.get(year, 0) / 5
@@ -4718,7 +4752,7 @@ def get_economy(n, region):
         + var["Total Energy System Cost|Trade|Efuels"]
         + var["Total Energy System Cost|Trade|Hydrogen"]
     )
-    # Total Energy System Cost in billion EUR2020/yr
+    # Total Energy System Cost in billion EUR2025/yr
     var["Total Energy System Cost|Non Trade"] = get_tsc(n, region).sum().sum() / 1e9
 
     var["Total Energy System Cost"] = (
@@ -5626,6 +5660,7 @@ if __name__ == "__main__":
     post_discretization = snakemake.params.post_discretization
     ariadne_template = pd.read_excel(snakemake.input.template, sheet_name=None)
     var2unit = ariadne_template["variable_definitions"].set_index("Variable")["Unit"]
+    var2unit = model_currency_units(var2unit)
     var2unit = var2unit.str.replace("GJ", "MWh")
     var2unit = var2unit.str.replace("PJ", "TWh")
 
@@ -5727,7 +5762,7 @@ if __name__ == "__main__":
     logger.info("Gleichschaltung of AC-Startnetz with investments for AC projects")
     # In this hacky part of the code we assure that the investments for the AC projects, match those of the NEP-AC-Startnetz
     # Thus the variable 'Investment|Energy Supply|Electricity|Transmission|AC' is equal to the sum of exogeneous AC projects, endogenous AC expansion and Übernahme of NEP costs (mainly Systemdienstleistungen (Reactive Power Compensation) and lines that are below our spatial resolution)
-    ac_startnetz = 14.5 / 5 / EUR20TOEUR23  # billion EUR
+    ac_startnetz = 14.5 / 5 * EUR23TOEUR25  # billion EUR
 
     ac_projects_invest = df.query(
         "Variable == 'Investment|Energy Supply|Electricity|Transmission|AC|NEP|Onshore'"
@@ -5766,12 +5801,13 @@ if __name__ == "__main__":
 
     df["Region"] = df["Region"].str.replace("DE", "DEU")
     df["Model"] = "PyPSA-Eur v0.10"
+    df = convert_export_currency(df, planning_horizons)
 
     with pd.ExcelWriter(snakemake.output.exported_variables_full) as writer:
         df.round(5).to_excel(writer, sheet_name="data", index=False)
 
     logger.info("Dropping variables which are not in the template.")
-    ariadne_df = df.drop(df.loc[df["Unit"] == "NA"].index)
+    ariadne_df = df.loc[~df["Unit"].str.startswith("NA", na=False)].copy()
 
     meta = pd.Series(
         {
@@ -5786,8 +5822,11 @@ if __name__ == "__main__":
     # For export to the Ariadne-internal DB, convert most Wh-based entries to J
     ariadne_df.loc[ariadne_df["Unit"] == "TWh/yr", planning_horizons] *= 3.6
     ariadne_df.loc[ariadne_df["Unit"] == "TWh/yr", "Unit"] = "PJ/yr"
-    ariadne_df.loc[ariadne_df["Unit"] == "EUR2020/MWh", planning_horizons] /= 3.6
-    ariadne_df.loc[ariadne_df["Unit"] == "EUR2020/MWh", "Unit"] = "EUR2020/GJ"
+    price_unit = f"EUR{EXPORT_CURRENCY_YEAR}/MWh"
+    ariadne_df.loc[ariadne_df["Unit"] == price_unit, planning_horizons] /= 3.6
+    ariadne_df.loc[ariadne_df["Unit"] == price_unit, "Unit"] = (
+        f"EUR{EXPORT_CURRENCY_YEAR}/GJ"
+    )
 
     with pd.ExcelWriter(snakemake.output.exported_variables) as writer:
         ariadne_df.round(5).to_excel(writer, sheet_name="data", index=False)

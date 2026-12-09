@@ -8,7 +8,13 @@ import pypsa
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__) + "/../.."))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
-from export_ariadne_variables import _get_fuel_fractions, get_export_import
+from export_ariadne_variables import (
+    EXPORT_CURRENCY_YEAR,
+    _get_fuel_fractions,
+    convert_export_currency,
+    get_export_import,
+    model_currency_units,
+)
 
 from scripts._helpers import (
     configure_logging,
@@ -27,9 +33,6 @@ MW2GW = 1e-3
 MW2TW = 1e-6
 t2Mt = 1e-6
 toe_to_MWh = 11.630  # GWh/ktoe OR MWh/toe
-
-
-EUR20TOEUR23 = 1.1076
 
 
 def get_electricity_balance(
@@ -229,6 +232,7 @@ if __name__ == "__main__":
 
     ariadne_template = pd.read_excel(snakemake.input.template, sheet_name=None)
     var2unit = ariadne_template["variable_definitions"].set_index("Variable")["Unit"]
+    var2unit = model_currency_units(var2unit)
     var2unit = var2unit.str.replace("GJ", "MWh")
     var2unit = var2unit.str.replace("PJ", "TWh")
 
@@ -272,7 +276,7 @@ if __name__ == "__main__":
     logger.info(
         "Dropping variables which are not in the template: %s", not_in_template.tolist()
     )
-    ariadne_df = df.drop(not_in_template)
+    ariadne_df = convert_export_currency(df.drop(not_in_template), ["Value"])
 
     meta = pd.Series(
         {
@@ -287,8 +291,11 @@ if __name__ == "__main__":
     # For export to the Ariadne-internal DB, convert most Wh-based entries to J
     ariadne_df.loc[ariadne_df["Unit"] == "TWh/yr", "Value"] *= 3.6
     ariadne_df.loc[ariadne_df["Unit"] == "TWh/yr", "Unit"] = "PJ/yr"
-    ariadne_df.loc[ariadne_df["Unit"] == "EUR2020/MWh", "Value"] /= 3.6
-    ariadne_df.loc[ariadne_df["Unit"] == "EUR2020/MWh", "Unit"] = "EUR2020/GJ"
+    price_unit = f"EUR{EXPORT_CURRENCY_YEAR}/MWh"
+    ariadne_df.loc[ariadne_df["Unit"] == price_unit, "Value"] /= 3.6
+    ariadne_df.loc[ariadne_df["Unit"] == price_unit, "Unit"] = (
+        f"EUR{EXPORT_CURRENCY_YEAR}/GJ"
+    )
 
     with pd.ExcelWriter(snakemake.output.exported_variables) as writer:
         ariadne_df.round(5).to_excel(writer, sheet_name="data", index=False)

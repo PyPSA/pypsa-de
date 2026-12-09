@@ -736,9 +736,6 @@ data:
   egon:
     source: archive
     version: latest
-  costs:
-    source: primary
-    version: latest
   powerplants:
     source: primary
     version: latest
