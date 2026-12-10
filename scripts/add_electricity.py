@@ -257,6 +257,8 @@ def load_and_aggregate_powerplants(
         "ocgt": "OCGT",
         "ccgt": "CCGT",
         "bioenergy": "biomass",
+        # biogas keeps its own label in the powerplants file; treat it as biomass here
+        "biogas": "biomass",
         "ccgt, thermal": "CCGT",
         "hard coal": "coal",
     }
