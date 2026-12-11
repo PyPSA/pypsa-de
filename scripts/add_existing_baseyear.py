@@ -393,7 +393,7 @@ def add_power_capacities_installed_before_baseyear(
     }
     df_agg.loc[~is_chp, "Fueltype"] = df_agg.loc[~is_chp, "Fueltype"].map(rename_fuel)
 
-    # biogas power plants use the electrical efficiency and lifetime of biogas CHP
+    # Biogas power-only plants use the electrical efficiency and lifetime of biogas CHP.
     df_agg["cost_key"] = df_agg["Fueltype"].replace({"biogas": "biogas CHP"})
     df_agg.loc[is_chp, "cost_key"] = df_agg.loc[is_chp, "Fueltype"].map(CHP_COST_KEYS)
     df_agg["is_chp"] = is_chp
@@ -498,11 +498,15 @@ def add_pp(
             )
 
         eff = costs.at[row.cost_key, "efficiency"]
+        carrier = {
+            "biomass": "solid biomass PP",
+            "biogas": "biogas CHP",
+        }.get(row.Fueltype, row.Fueltype)
         link_params = {
             "bus0": bus0,
             "bus1": row.bus,
             "bus2": "co2 atmosphere",
-            "carrier": row.Fueltype,
+            "carrier": carrier,
             "p_nom": row.Capacity / eff,
             "efficiency": eff,
             "efficiency2": costs.at[fuel, "CO2 intensity"],
@@ -513,7 +517,8 @@ def add_pp(
             "build_year": row.grouping_year,
             "lifetime": row.lifetime,
         }
-        add_link(n, row.bus, f" {row.Fueltype}-{row.grouping_year}", link_params)
+        name = "biogas CHP" if row.Fueltype == "biogas" else carrier
+        add_link(n, row.bus, f" {name}-{row.grouping_year}", link_params)
 
 
 def add_renewables(

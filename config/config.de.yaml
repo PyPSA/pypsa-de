@@ -656,6 +656,7 @@ solving:
 
 plotting:
   tech_colors:
+    solid biomass PP: "#baa741"
     load: "#111100"
     H2 pipeline (Kernnetz): '#6b3161'
     renewable oil: '#c9c9c9'
@@ -680,7 +681,24 @@ plotting:
     electricity: [AC, low_voltage]
 
 electricity:
-  renewable_carriers: [solar, solar-hsat, onwind, offwind-ac, offwind-dc, hydro] # removed offwind-float
+  conventional_carriers:
+  - nuclear
+  - oil
+  - OCGT
+  - CCGT
+  - coal
+  - lignite
+  # - geothermal
+  - waste
+  - biomass
+  renewable_carriers:
+  - solar
+  - "solar-hsat"
+  - onwind
+  - "offwind-ac"
+  - "offwind-dc"
+  # - "offwind-float"
+  - hydro
   powerplants_filter: (DateOut > 2025 or DateOut != DateOut) and (DateIn < 2026 or DateIn != DateIn)
   custom_powerplants: true
   custom_powerplants_fn: data/custom_powerplants.csv
