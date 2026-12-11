@@ -99,6 +99,13 @@ class ExistingCapacitiesConfig(ConfigModel):
         0.5,
         description="Ratio of existing solar capacity to assign to rooftop vs utility-scale (between 0 and 1).",
     )
+    min_part_load_biogas_chp: float = Field(
+        0.0,
+        ge=0,
+        le=1,
+        exclude_if=lambda value: value == 0,
+        description="Minimum dispatch of existing biogas CHP as a fraction of fuel-input capacity, subject to available biogas potential.",
+    )
     conventional_carriers: list[str] = Field(
         default_factory=lambda: ["lignite", "coal", "oil", "uranium"],
         description="Fuels for which buses are added to the sector-coupled network with myopic or perfect foresight, so that existing power plants can connect to them. Does not select which existing power plants are added.",

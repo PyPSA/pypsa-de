@@ -216,6 +216,7 @@ def add_chps(
     chps: pd.DataFrame,
     capacity_threshold: float,
     spatial: SimpleNamespace,
+    min_part_load_biogas_chp: float,
 ) -> None:
     """Add prepared PPM CHP plants using technology-cost efficiencies."""
     chps = chps.assign(carrier=chps["Fueltype"].map(CHP_CARRIERS))
@@ -247,6 +248,10 @@ def add_chps(
     grouped_chps["efficiency_power"] = grouped_chps["cost_key"].map(costs["efficiency"])
     grouped_chps["efficiency_heat"] = grouped_chps["cost_key"].map(heat_efficiencies)
     grouped_chps["p_nom"] = grouped_chps["Capacity"] / grouped_chps["efficiency_power"]
+
+    biogas_p_nom = (
+        grouped_chps.query("carrier == 'biogas'").groupby("bus")["p_nom"].sum()
+    )
 
     for row in grouped_chps.itertuples(index=False):
         if row.p_nom <= capacity_threshold:
@@ -286,16 +291,20 @@ def add_chps(
             link_params["bus3"] = "co2 atmosphere"
             link_params["efficiency3"] = costs.at[row.carrier, "CO2 intensity"]
         if row.carrier == "biogas":
-            biogas_potential = (
-                n.generators.loc[
-                    n.generators.carrier.str.contains("biogas", na=False)
-                    & n.generators.bus.str.startswith(row.bus, na=False),
-                    "e_sum_max",
-                ].sum()
-                * 3
-            )
-            link_params["p_min_pu"] = (
-                min(0.5, biogas_potential / row.p_nom * 8760) - 0.001
+            biogas_potential = n.generators.loc[
+                n.generators.carrier.str.contains("biogas", na=False)
+                & n.generators.bus.str.startswith(row.bus, na=False),
+                "e_sum_max",
+            ].sum()
+            # Leave 0.1% of the fuel potential as numerical slack.
+            link_params["p_min_pu"] = max(
+                0,
+                min(
+                    min_part_load_biogas_chp,
+                    0.999
+                    * biogas_potential
+                    / (biogas_p_nom[row.bus] * n.snapshot_weightings.generators.sum()),
+                ),
             )
         add_link(n, row.bus, suffix, link_params)
 
@@ -310,6 +319,7 @@ def add_power_capacities_installed_before_baseyear(
     capacity_threshold: float,
     renewable_carriers: list[str],
     spatial: SimpleNamespace,
+    min_part_load_biogas_chp: float,
     solar_rooftop_ratio: float = 0.5,
 ) -> None:
     """
@@ -335,6 +345,8 @@ def add_power_capacities_installed_before_baseyear(
         List of renewable carriers in the network
     spatial: SimpleNamespace
         Container of spatial data
+    min_part_load_biogas_chp : float
+        Minimum biogas CHP dispatch as a fraction of fuel-input capacity
     solar_rooftop_ratio: float
         Ratio of solar capacity to assign to rooftop vs utility-scale (between 0 and 1)
     """
@@ -438,7 +450,9 @@ def add_power_capacities_installed_before_baseyear(
 
     is_chp = df_agg["is_chp"].eq(True)
     is_pp = df_agg["Fueltype"].isin(PP_FUELS)
-    add_chps(n, costs, df_agg[is_chp], capacity_threshold, spatial)
+    add_chps(
+        n, costs, df_agg[is_chp], capacity_threshold, spatial, min_part_load_biogas_chp
+    )
     add_pp(n, costs, df_agg[~is_chp & is_pp], capacity_threshold, spatial)
     add_renewables(
         n,
@@ -1204,6 +1218,10 @@ def main(
 
     grouping_years_power = params.existing_capacities["grouping_years_power"]
     grouping_years_heat = params.existing_capacities["grouping_years_heat"]
+    min_part_load_biogas_chp = params.existing_capacities.get(
+        "min_part_load_biogas_chp", 0.0
+    )
+
     add_power_capacities_installed_before_baseyear(
         n=n,
         costs=costs,
@@ -1214,6 +1232,7 @@ def main(
         capacity_threshold=params.existing_capacities["threshold_capacity"],
         renewable_carriers=renewable_carriers,
         spatial=spatial,
+        min_part_load_biogas_chp=min_part_load_biogas_chp,
         solar_rooftop_ratio=params.existing_capacities["solar_rooftop_ratio"],
     )
 
