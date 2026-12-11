@@ -1309,7 +1309,15 @@ def force_connection_nep_offshore(
                 n.generators.at[node_off, "p_nom_min"] = 0
                 n.generators.at[node_off, "p_nom"] = 0
 
-            n.generators.at[node_off, "p_nom_min"] = dc_power.loc[node]
+            capacity = dc_power.loc[node]
+            n.generators.at[node_off, "p_nom_min"] = capacity
+            p_nom_max = n.generators.at[node_off, "p_nom_max"]
+            if p_nom_max < capacity:
+                logger.warning(
+                    f"NEP offshore capacity {capacity:.0f} MW at {node_off} exceeds the "
+                    f"remaining potential {p_nom_max:.0f} MW. Raising p_nom_max to {capacity:.0f} MW."
+                )
+                n.generators.at[node_off, "p_nom_max"] = capacity
             n.generators.at[node_off, "connection_onight_cost"] = (
                 dc_connection_onight_costs.loc[node]
             )
@@ -1376,7 +1384,15 @@ def force_connection_nep_offshore(
                     f"Assuming all AC projects are connected at locations where other generators exists. That is not the case for {node_off}. Terminating"
                 )
 
-            n.generators.at[node_off, "p_nom_min"] = ac_power.loc[node]
+            capacity = ac_power.loc[node]
+            n.generators.at[node_off, "p_nom_min"] = capacity
+            p_nom_max = n.generators.at[node_off, "p_nom_max"]
+            if p_nom_max < capacity:
+                logger.warning(
+                    f"NEP offshore capacity {capacity:.0f} MW at {node_off} exceeds the "
+                    f"remaining potential {p_nom_max:.0f} MW. Raising p_nom_max to {capacity:.0f} MW."
+                )
+                n.generators.at[node_off, "p_nom_max"] = capacity
             n.generators.at[node_off, "connection_onight_cost"] = (
                 ac_connection_onight_costs.loc[node]
             )
@@ -1394,6 +1410,14 @@ def drop_duplicate_transmission_projects(n):
     n.remove("Line", to_drop)
 
 
+def drop_hvc_to_air_in_de(n):
+    logger.info("Dropping German HVC-to-air links")
+    to_drop = n.links.index[
+        n.links.index.str.startswith("DE") & (n.links.carrier == "HVC to air")
+    ]
+    n.remove("Link", to_drop)
+
+
 def scale_capacity(n, scaling, current_horizon):
     """
     Scale the output capacity of energy system links based on predefined scaling limits.
@@ -1405,9 +1429,9 @@ def scale_capacity(n, scaling, current_horizon):
                {year: {region: {carrier: limit}}}.
     """
     investment_year = current_horizon
-    if investment_year in scaling.keys():
-        for region in scaling[investment_year].keys():
-            for carrier in scaling[investment_year][region].keys():
+    if investment_year in scaling:
+        for region in scaling[investment_year]:
+            for carrier in scaling[investment_year][region]:
                 limit = scaling[investment_year][region][carrier]
                 logger.info(
                     f"Scaling output capacity (bus1) of {carrier} in region {region} to {limit} MW"
@@ -1639,6 +1663,8 @@ def main(n, inputs, params, costs, current_horizon: int) -> pypsa.Network:
 
     if current_horizon in params.deactivate_early_transmission_expansion:
         deactivate_early_transmission_expansion(n, current_horizon)
+
+    drop_hvc_to_air_in_de(n)
 
     logger.info("Completed PyPSA-DE modifications for horizon %s.", current_horizon)
     return n

@@ -1,0 +1,117 @@
+planning_horizon,technology,parameter,value,unit,source,further description
+all,H2 pipeline,investment,449.52,EUR2025/MW/km,Welder et al https://doi.org/10.1016/j.energy.2018.05.059, old pypsa cost assumptions +30 percent (tagesspiegel background 03.04.2026)
+all,H2 (g) pipeline,investment,481.25,EUR2025/MW/km,European Hydrogen Backbone Report (June 2021): https://gasforclimate2050.eu/wp-content/uploads/2021/06/EHB_Analysing-the-future-demand-supply-and-transport-of-hydrogen_June-2021.pdf Table 35. Implementation roadmap - Cross border projects and costs updates: https://ehb.eu/files/downloads/EHB-2023-20-Nov-FINAL-design.pdf Table 1,"Assumption for a 48 inch single line pipeline, incl. compressor investments, 16.9 GW (LHV) peak capacity (source 2), 4.4 MEUR/km base cost with additional investment for compressors of capacity 434 MWe/1000 km (source 1), at 4 MEUR/MWe for compressor (source 2), +30 percent (tagesspiegel background 03.04.2026)"
+all,biomass boiler,discount rate,0.07,per unit,default,
+all,home battery inverter,discount rate,0.07,per unit,default,
+all,home battery storage,discount rate,0.07,per unit,default,
+all,decentral air-sourced heat pump,discount rate,0.07,per unit,default,
+all,decentral gas boiler,discount rate,0.07,per unit,default,
+all,decentral ground-sourced heat pump,discount rate,0.07,per unit,default,
+all,decentral resistive heater,discount rate,0.07,per unit,default,
+all,decentral solar thermal,discount rate,0.07,per unit,default,
+all,decentral water tank storage,discount rate,0.07,per unit,default,
+all,solar-rooftop,discount rate,0.07,per unit,default,
+all,HVAC overhead,investment,941.07,EUR2025/MW/km,NEP2023,"Assuming High Temperature Low Sag Cables with higher Amperage"
+all,offwind-ac-connection-submarine,investment,3032.87,EUR2025/MW/km,NEP2023,
+all,offwind-ac-connection-underground,investment,3032.87,EUR2025/MW/km,NEP2023,
+all,offwind-ac-station,investment,880.12,EUR2025/kW,NEP2023,"cost of two stations, landseitig and seeseitig"
+all,HVDC inverter pair,investment,727761.29,EUR2025/MW,NEP2021+NEP2023
+all,HVDC overhead,investment,1212.91,EUR2025/MW/km,NEP2021+NEP2023
+all,HVDC underground,investment,3630.18,EUR2025/MW/km,NEP2023,
+all,HVDC submarine,investment,3630.18,EUR2025/MW/km,NEP2023,"set equal to HVDC underground"
+all,offwind-dc-connection-submarine,investment,3301.05,EUR2025/MW/km,NEP2023,"DC 525kv seeseitig"
+all,offwind-dc-connection-underground,investment,4181.17,EUR2025/MW/km,NEP2023,"DC 525kv landseitig"
+all,offwind-dc-station,investment,1100.76,EUR2025/kW,NEP2023,"cost of two stations, landseitig and seeseitig"
+all,electricity distribution grid,investment,1828.50,EUR2025/kW,oriented towards JRC-EU-TIMES
+all,biomass boiler,pelletizing cost,21.70,EUR2025/MWh_pellets,Assumption based on doi:10.1016/j.rser.2019.109506,Additional added transport costs of 8.8 EUR/MWh
+all,offwind-dc-connection-submarine,FOM,0.35,%/year,Hagspiel et al. (2014): doi:10.1016/j.energy.2014.01.025-table A.2,copied from HVDC submarine
+all,offwind-dc-connection-underground,FOM,0.35,%/year,Hagspiel et al. (2014): doi:10.1016/j.energy.2014.01.025-table A.2,copied from HVDC underground
+all,offwind-ac-connection-submarine,FOM,0.35,%/year,Hagspiel et al. (2014): doi:10.1016/j.energy.2014.01.025-table A.2,copied from HVDC submarine
+all,offwind-ac-connection-underground,FOM,0.35,%/year,Hagspiel et al. (2014): doi:10.1016/j.energy.2014.01.025-table A.2,copied from HVDC submarine
+all,hydrogen storage underground,investment,0.67,EUR2025/kWh,Langfristszenarien Szenario 045-Strom
+2020,onwind,investment,1674.91,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2025,onwind,investment,1612.74,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2030,onwind,investment,1550.57,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2035,onwind,investment,1506.68,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2040,onwind,investment,1464.02,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2045,onwind,investment,1453.05,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2050,onwind,investment,1442.08,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2020,solar-utility single-axis tracking,investment,1076.38,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2025,solar-utility single-axis tracking,investment,914.25,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2030,solar-utility single-axis tracking,investment,752.12,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2035,solar-utility single-axis tracking,investment,693.61,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2040,solar-utility single-axis tracking,investment,636.32,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2045,solar-utility single-axis tracking,investment,609.50,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2050,solar-utility single-axis tracking,investment,583.90,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2020,solar-utility,investment,931.32,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2025,solar-utility,investment,782.60,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2030,solar-utility,investment,635.10,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2035,solar-utility,investment,582.68,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2040,solar-utility,investment,531.48,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2045,solar-utility,investment,507.10,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2050,solar-utility,investment,483.94,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2020,offwind,investment,3124.30,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2025,offwind,investment,2774.44,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2030,offwind,investment,2637.92,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2035,offwind,investment,2544.05,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2040,offwind,investment,2450.19,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2045,offwind,investment,2419.72,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2050,offwind,investment,2389.24,EUR2025/kW,"https://www.ise.fraunhofer.de/de/veroeffentlichungen/studien/studie-stromgestehungskosten-erneuerbare-energien.html, Tabelle 1, Mittelpunkt der Preisspanne","CPI=1.2, DEA Vergleichswert für 2024 durch lineare Interpolation, Kostenreduktion nach DEA"
+2020,gas,fuel,13.65,EUR2025/MWh_th,Ariadne,
+2020,oil,fuel,27.06,EUR2025/MWh,Ariadne,"1bbl = 1.6998MWh"
+2020,coal,fuel,6.95,EUR2025/MWh,Ariadne,"1t = 8.06 MWh"
+2025,gas,fuel,36.57,EUR2025/MWh_th,Ariadne,Näherungsweise Durchschnittspreis 2025 (Annahme 36€) korrigiert für Inflation (Annahme 20%)
+2025,oil,fuel,40.21,EUR2025/MWh,Ariadne,"1bbl = 1.6998MWh"
+2025,coal,fuel,13.01,EUR2025/MWh,Ariadne,"1t = 8.06 MWh"
+2030,gas,fuel,27.18,EUR2025/MWh_th,Ariadne,
+2030,oil,fuel,47.32,EUR2025/MWh,Ariadne,"1bbl = 1.6998MWh"
+2030,coal,fuel,7.56,EUR2025/MWh,Ariadne,"1t = 8.06 MWh"
+2035,gas,fuel,27.31,EUR2025/MWh_th,Ariadne,
+2035,oil,fuel,47.01,EUR2025/MWh,Ariadne,"1bbl = 1.6998MWh"
+2035,coal,fuel,7.63,EUR2025/MWh,Ariadne,"1t = 8.06 MWh"
+2040,gas,fuel,27.55,EUR2025/MWh_th,Ariadne,
+2040,oil,fuel,46.76,EUR2025/MWh,Ariadne,"1bbl = 1.6998MWh"
+2040,coal,fuel,7.68,EUR2025/MWh,Ariadne,"1t = 8.06 MWh"
+2045,gas,fuel,27.79,EUR2025/MWh_th,Ariadne,
+2045,oil,fuel,46.44,EUR2025/MWh,Ariadne,"1bbl = 1.6998MWh"
+2045,coal,fuel,7.74,EUR2025/MWh,Ariadne,"1t = 8.06 MWh"
+2050,gas,fuel,27.92,EUR2025/MWh_th,Ariadne,
+2050,oil,fuel,46.19,EUR2025/MWh,Ariadne,"1bbl = 1.6998MWh"
+2050,coal,fuel,7.80,EUR2025/MWh,Ariadne,"1t = 8.06 MWh"
+all,solar-utility,marginal_cost,0.01,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,onwind,marginal_cost,0.015,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,offwind,marginal_cost,0.015,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,hydro,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,H2,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,electrolysis,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,fuel cell,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,battery,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,battery inverter,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,home battery storage,marginal_cost,0,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,water tank charger,marginal_cost,0.03,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+all,central water pit charger,marginal_cost,0.025,EUR/MWh,Default value to prevent mathematical degeneracy in optimisation,
+2025,biomass boiler,investment,2798.82,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2030,biomass boiler,investment,2798.82,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2035,biomass boiler,investment,2798.82,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2040,biomass boiler,investment,2798.82,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2045,biomass boiler,investment,2798.82,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2050,biomass boiler,investment,2798.82,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+all,biomass boiler,efficiency,0.95,per unit,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,""
+2025,decentral gas boiler,investment,1150.74,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2030,decentral gas boiler,investment,1150.74,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2035,decentral gas boiler,investment,1208.27,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2040,decentral gas boiler,investment,1265.81,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2045,decentral gas boiler,investment,1323.35,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2050,decentral gas boiler,investment,1380.88,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2025,decentral air-sourced heat pump,investment,2228.33,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2030,decentral air-sourced heat pump,investment,2183.77,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2035,decentral air-sourced heat pump,investment,2116.92,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2040,decentral air-sourced heat pump,investment,2072.35,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2045,decentral air-sourced heat pump,investment,2005.50,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2050,decentral air-sourced heat pump,investment,1938.65,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2025,decentral ground-sourced heat pump,investment,3505.84,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2030,decentral ground-sourced heat pump,investment,3435.73,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2035,decentral ground-sourced heat pump,investment,3330.55,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2040,decentral ground-sourced heat pump,investment,3260.43,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2045,decentral ground-sourced heat pump,investment,3155.26,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."
+2050,decentral ground-sourced heat pump,investment,3050.08,EUR2025/kW_th,https://api.kww-halle.de/fileadmin/PDFs/KWW-Technikkatalog-Waermeplanung_08-2026_Version_1.1.xlsx,"Source data is for 2026, assuming a 25% adjustment, then converted to EUR2025 using the Destatis CPI factor 1.219. Average of 10 and 20 kW_th systems."

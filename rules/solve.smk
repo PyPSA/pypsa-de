@@ -4,6 +4,7 @@
 
 
 rule solve_network:
+    """Optimises investment and dispatch for one planning horizon to minimise total system cost."""
     input:
         network=lambda w: resources(
             f"networks/composed_with_subnodes_{w.horizon}.nc"
@@ -42,11 +43,13 @@ rule solve_network:
         ),
         custom_extra_functionality=input_custom_extra_functionality,
         energy_totals_year=config_provider("energy", "energy_totals_year"),
+        co2_budget=config_provider("co2_budget"),
     script:
         scripts("solve_network.py")
 
 
 rule solve_operations_network:
+    """Re-optimises dispatch only, holding the capacities from the solved network fixed."""
     input:
         network=RESULTS + "networks/solved_{horizon}.nc",
     output:

@@ -14,9 +14,19 @@ from scripts._helpers import (
 
 
 def scenario_plot(df, var, output_dir):
+    units = pd.Series(df._get_label_or_level_values("Unit"))
+    currency_years = units.str.extract(r"(EUR\d{4})")[0].dropna().unique()
+    if len(currency_years) > 1:
+        raise ValueError(
+            f"Cannot compare {var} with mixed currency years: {currency_years}"
+        )
     unit = df._get_label_or_level_values("Unit")[0]
-    if var.startswith("Investment"):
-        unit = "billion EUR2020/yr"
+    if (
+        var.startswith("Investment")
+        and isinstance(unit, str)
+        and unit.startswith("NA (EUR")
+    ):
+        unit = f"billion {unit[4:-1]}/yr"
     df = df.droplevel("Unit")
     ax = df.T.plot(xlabel="years", ylabel=str(unit), title=str(var))
     var = var.replace("|", "-").replace("\\", "-").replace(" ", "-").replace("/", "-")

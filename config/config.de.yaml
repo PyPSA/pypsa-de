@@ -4,7 +4,7 @@
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration.html#run
 run:
-  prefix: 20261005_restructure_workflow
+  prefix: 20261207_upstream_2611
   name:
   - KN2045_Mix
   scenarios:
@@ -83,8 +83,7 @@ countries: ['AT', 'BE', 'CH', 'CZ', 'DE', 'DK', 'FR', 'GB', 'LU', 'NL', 'NO', 'P
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration.html#snapshots
 snapshots:
   start: "2013-01-01"
-  end: "2014-01-01"
-  inclusive: 'left'
+  end: "2013-12-31 23:00"
 
 atlite:
   default_cutout: europe-2013-sarah3-era5
@@ -188,6 +187,11 @@ lines:
     cutout: europe-2013-sarah3-era5
 
 clustering:
+  aggregation_strategies:
+    lines:
+      onight_cost: mean
+    one_ports:
+      onight_cost: mean
   cluster_network:
     n_clusters: 27 # Set to 49 for the high spatial resolution configuration below.
   # mode: administrative
@@ -282,7 +286,7 @@ first_technology_occurrence:
   Bus:
     urban central water pits: 2035
 costs:
-  custom_cost_fn: data/pypsa-de/custom_costs_nep_2023_high_decentral_discount.csv
+  custom_cost_fn: data/pypsa-de/custom_costs_de.csv
   transmission: "overhead" # either overhead line ("overhead") or underground cable ("underground")
 
 
@@ -332,9 +336,9 @@ sector:
   #relax so no infeasibility in 2050 with no land transport demand
   min_part_load_fischer_tropsch: 0.
   regional_oil_demand: true  #set to true if regional CO2 constraints needed
+  waste_spatial: true
   regional_coal_demand: true  #set to true if regional CO2 constraints needed
   gas_network: false
-  regional_gas_demand: true
   regional_co2_sequestration_potential:
     enable: false
   co2_sequestration_potential: # Oriented towards PIK-BIOMIP estimates 
@@ -374,6 +378,7 @@ sector:
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration.html#industry
 industry:
+  gas_compression_losses: 0.04
   steam_biomass_fraction: 0.4
   steam_hydrogen_fraction: 0.3
   steam_electricity_fraction: 0.3
@@ -520,15 +525,6 @@ solving:
             2040: 2.5
             2045: 2.5
             2050: 2.5
-        HVC to air:
-          DE:
-            2020: 0 # all HVC in Germany is either burned or recycled
-            2025: 0
-            2030: 0
-            2035: 0
-            2040: 0
-            2045: 0
-            2050: 0
     limits_capacity_min:
       Generator:
         onwind:
@@ -687,30 +683,13 @@ electricity:
   renewable_carriers: [solar, solar-hsat, onwind, offwind-ac, offwind-dc, hydro] # removed offwind-float
   powerplants_filter: (DateOut > 2025 or DateOut != DateOut) and not (Country == "DE" and Set == "CHP") and (DateIn < 2026 or DateIn != DateIn)
   custom_powerplants: true
-  custom_file: resources/german_chp.csv
+  custom_powerplants_fn: data/custom_powerplants.csv
   H2_plants:
     enable: EU # allowed values: false, DE, EU
     start: 2030 # should be < force
     force: 2045
     cost_factor: 0.15 # repurposing cost of OCGT gas to H2 in % investment cost in EUR/MW source: Christidis et al (2023) - H2-Ready-Gaskraftwerke, Table 3 https://reiner-lemoine-institut.de/wp-content/uploads/2023/11/RLI-Studie-H2-ready_DE.pdf
     efficiency_loss: 0.05
-
-pypsa_eur:
-  Bus:
-  - AC
-  Link:
-  - DC
-  Generator:
-  - onwind
-  - offwind-ac
-  - offwind-dc
-  - solar-hsat
-  - solar
-  - ror
-  StorageUnit:
-  - PHS
-  - hydro
-  Store: []
 
 must_run:
   2025:
@@ -756,9 +735,6 @@ data:
     version: latest
   egon:
     source: archive
-    version: latest
-  costs:
-    source: primary
     version: latest
   powerplants:
     source: primary

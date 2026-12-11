@@ -221,7 +221,7 @@ def write_to_scenario_yaml(input, output, scenarios, df):
     config = yaml.load(file_path)
 
     for scenario in scenarios:
-        print("Writing scenario config for scenario:", scenario)
+        logger.info("Writing scenario config for scenario: %s", scenario)
         if config.get(scenario) is None:
             logger.warning(
                 f"Found an empty scenario config for {scenario}. Using default config `pypsa.de.yaml`."

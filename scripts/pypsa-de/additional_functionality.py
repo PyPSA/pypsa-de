@@ -18,7 +18,7 @@ def add_capacity_limits(n, investment_year, limits_capacity, sense="maximum"):
 
         for carrier in limits_capacity[c.name]:
             for ct in limits_capacity[c.name][carrier]:
-                if investment_year not in limits_capacity[c.name][carrier][ct].keys():
+                if investment_year not in limits_capacity[c.name][carrier][ct]:
                     continue
 
                 limit = 1e3 * limits_capacity[c.name][carrier][ct][investment_year]
@@ -114,7 +114,7 @@ def add_production_limits(n, investment_year, limits_production, sense="maximum"
 
     for carrier in limits_production["Link"]:
         for ct in limits_production["Link"][carrier]:
-            if investment_year not in limits_production["Link"][carrier][ct].keys():
+            if investment_year not in limits_production["Link"][carrier][ct]:
                 continue
 
             limit = 1e6 * limits_production["Link"][carrier][ct][investment_year]
@@ -211,7 +211,7 @@ def add_power_limits(n, investment_year, limits_power_max):
         return aux_pos, aux_neg
 
     for ct in limits_power_max:
-        if investment_year not in limits_power_max[ct].keys():
+        if investment_year not in limits_power_max[ct]:
             continue
 
         lim = 1e3 * limits_power_max[ct][investment_year]  # in MW
@@ -432,11 +432,15 @@ def add_national_co2_budgets(n, snakemake, national_co2_budgets, investment_year
     nhours = n.snapshot_weightings.generators.sum()
     nyears = nhours / 8760
 
-    sectors = determine_emission_sectors(n.config["sector"])
+    sectors = determine_emission_sectors(
+        n.config["sector"], n.params["co2_budget"]["international_bunkers"]
+    )
     energy_totals = pd.read_csv(snakemake.input.energy_totals, index_col=[0, 1])
 
     # convert MtCO2 to tCO2
-    co2_totals = 1e6 * pd.read_csv(snakemake.input.co2_totals_name, index_col=0)
+    co2_totals = 1e6 * pd.read_csv(
+        snakemake.input.co2_totals_name, index_col=[0, 1]
+    ).xs(1990, level=1)
 
     co2_total_totals = co2_totals[sectors].sum(axis=1) * nyears
 
@@ -864,7 +868,7 @@ def add_decentral_heat_budgets(n, decentral_heat_budgets, investment_year):
             )
             continue
 
-        if investment_year not in budget_dict["DE"].keys():
+        if investment_year not in budget_dict["DE"]:
             logger.warning(
                 f"No decentral {asset_type} budget for {investment_year} found in the config file. Skipping."
             )
