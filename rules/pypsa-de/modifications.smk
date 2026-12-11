@@ -180,34 +180,6 @@ rule modify_existing_heating:
         scripts("pypsa-de/modify_existing_heating.py")
 
 
-rule build_existing_chp_de:
-    input:
-        mastr_biomass="data/mastr/bnetza_open_mastr_2023-08-08_B_biomass.csv",
-        mastr_combustion="data/mastr/bnetza_open_mastr_2023-08-08_B_combustion.csv",
-        plz_mapping=storage(
-            "https://raw.githubusercontent.com/WZBSocialScienceCenter/plz_geocoord/master/plz_geocoord.csv",
-            keep_local=True,
-        ),
-        regions=resources("onshore_regions.geojson"),
-        district_heating_subnodes=lambda w: (
-            resources("district_heating_subnodes.geojson")
-            if config_provider("sector", "district_heating", "subnodes", "enable")(w)
-            else []
-        ),
-    output:
-        german_chp=resources("german_chp.csv"),
-    log:
-        logs("build_existing_chp_de.log"),
-    resources:
-        mem_mb=4000,
-    params:
-        district_heating_subnodes=config_provider(
-            "sector", "district_heating", "subnodes"
-        ),
-    script:
-        scripts("pypsa-de/build_existing_chp_de.py")
-
-
 rule modify_industry_production:
     input:
         ariadne="data/ariadne_database.csv",

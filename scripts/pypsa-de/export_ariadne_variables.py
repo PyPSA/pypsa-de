@@ -624,12 +624,18 @@ def _get_capacities(n, region, cap_func, cap_string="Capacity|"):
     )
 
     var[cap_string + "Electricity|Biomass|w/o CCS"] = capacities_electricity.reindex(
-        ["urban central solid biomass CHP", "solid biomass", "biogas CHP"]
+        [
+            "urban central solid biomass CHP",
+            "solid biomass PP",
+            "biogas CHP",
+        ]
     ).sum()
 
-    var[cap_string + "Electricity|Biomass|Solids"] = capacities_electricity.filter(
-        like="solid biomass"
-    ).sum()
+    var[cap_string + "Electricity|Biomass|Solids"] = (
+        capacities_electricity.filter(like="solid biomass")
+        .drop("solid biomass", errors="ignore")
+        .sum()
+    )
 
     var[cap_string + "Electricity|Biomass|Gases and Liquids"] = (
         capacities_electricity.get("biogas CHP", 0)
@@ -1476,7 +1482,7 @@ def get_primary_energy(n, region):
     ].sum()
 
     var["Primary Energy|Biomass|Electricity"] = biomass_CHP_E_usage + biomass_usage.get(
-        "solid biomass", 0
+        "solid biomass PP", 0
     )
     var["Primary Energy|Biomass|Heat"] = biomass_CHP_H_usage + biomass_usage.get(
         "urban central solid biomass boiler", 0
@@ -1648,14 +1654,20 @@ def get_secondary_energy(n, region, _industry_demand):
     )
 
     var["Secondary Energy|Electricity|Biomass|w/o CCS"] = electricity_supply.reindex(
-        ["urban central solid biomass CHP", "solid biomass", "biogas CHP"]
+        [
+            "urban central solid biomass CHP",
+            "solid biomass PP",
+            "biogas CHP",
+        ]
     ).sum()
     var["Secondary Energy|Electricity|Biomass|w/ CCS"] = electricity_supply.get(
         "urban central solid biomass CHP CC", 0
     )
-    var["Secondary Energy|Electricity|Biomass|Solid"] = electricity_supply.filter(
-        like="solid biomass"
-    ).sum()
+    var["Secondary Energy|Electricity|Biomass|Solid"] = (
+        electricity_supply.filter(like="solid biomass")
+        .drop("solid biomass", errors="ignore")
+        .sum()
+    )
     var["Secondary Energy|Electricity|Biomass|Gaseous and Liquid"] = (
         electricity_supply.get("biogas CHP", 0)
     )

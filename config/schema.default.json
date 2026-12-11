@@ -2765,6 +2765,13 @@
           "description": "Ratio of existing solar capacity to assign to rooftop vs utility-scale (between 0 and 1).",
           "type": "number"
         },
+        "min_part_load_biogas_chp": {
+          "default": 0.0,
+          "description": "Minimum dispatch of existing biogas CHP as a fraction of fuel-input capacity, subject to available biogas potential.",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
         "conventional_carriers": {
           "description": "Fuels for which buses are added to the sector-coupled network with myopic or perfect foresight, so that existing power plants can connect to them. Does not select which existing power plants are added.",
           "items": {
@@ -13117,6 +13124,13 @@
         "solar_rooftop_ratio": {
           "default": 0.5,
           "description": "Ratio of existing solar capacity to assign to rooftop vs utility-scale (between 0 and 1).",
+          "type": "number"
+        },
+        "min_part_load_biogas_chp": {
+          "default": 0.0,
+          "description": "Minimum dispatch of existing biogas CHP as a fraction of fuel-input capacity, subject to available biogas potential.",
+          "maximum": 1,
+          "minimum": 0,
           "type": "number"
         },
         "conventional_carriers": {

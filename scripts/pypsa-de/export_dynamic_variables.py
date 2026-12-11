@@ -52,7 +52,7 @@ def get_electricity_balance(
         "solar rooftop": "Secondary Energy|Electricity|Solar",
         "solar-hsat": "Secondary Energy|Electricity|Solar",
         "nuclear": "Secondary Energy|Electricity|Nuclear",
-        "solid biomass": "Secondary Energy|Electricity|Biomass",
+        "solid biomass PP": "Secondary Energy|Electricity|Biomass",
         "biogas CHP": "Secondary Energy|Electricity|Biomass",
         "urban central solid biomass CHP": "Secondary Energy|Electricity|Biomass",
         "urban central solid biomass CHP CC": "Secondary Energy|Electricity|Biomass",
