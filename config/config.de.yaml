@@ -477,7 +477,7 @@ solving:
         onwind:
           DE:
             2020: 54.5
-            2025: 68  # # Abb. 4_9 https://www.agora-energiewende.de/fileadmin/Projekte/2025/2025-28_DE_JAW25/A-EW_391_Die_Energiewende_in_Deutschland_Stand_der_Dinge_2025_WEB.pdf
+            2025: 68.2  # # Abb. 4_9 https://www.agora-energiewende.de/fileadmin/Projekte/2025/2025-28_DE_JAW25/A-EW_391_Die_Energiewende_in_Deutschland_Stand_der_Dinge_2025_WEB.pdf
             2030: 115 # EEG2023 Ziel für 2030
             2035: 160 # EEG2023 Ziel für 2040
             2040: 250
