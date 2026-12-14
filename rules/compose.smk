@@ -129,7 +129,6 @@ def get_compose_inputs(w):
                     f"existing_heating_distribution_extended_{horizons[0]}.csv"
                 )
             ),
-            german_chps=resources("german_chp.csv"),
             temp_soil_total=resources("temp_soil_total.nc"),
             temp_air_total=resources("temp_air_total.nc"),
             cop_profiles=resources("cop_profiles_{horizon}.nc"),

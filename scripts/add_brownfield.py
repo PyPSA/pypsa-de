@@ -16,7 +16,8 @@ storage capacities of earlier vintages are updated to the current values, and
 the gas pipeline capacity still available for hydrogen retrofitting is
 reduced by what was already retrofitted. Transmission expansion is disabled
 once its global limit is reached, and renewable potentials are reduced by the
-existing capacities.
+existing capacities. Biogas CHP and EOP minimum dispatch is limited by the current
+biogas potential at each fuel bus.
 """
 
 import logging
@@ -34,6 +35,48 @@ from scripts.add_electricity import flatten
 from scripts.add_existing_baseyear import add_build_year_to_new_assets
 
 logger = logging.getLogger(__name__)
+
+
+def adjust_biogas_must_run(n: pypsa.Network) -> None:
+    """Limit existing biogas CHP and EOP minimum dispatch to the available fuel."""
+    links = n.links.query(
+        "carrier in ['biogas CHP', 'biogas EOP'] and not p_nom_extendable"
+    )
+    if links.empty:
+        return
+
+    p_min_pu = n.get_switchable_as_dense("Link", "p_min_pu", inds=links.index)
+    weights = n.snapshot_weightings.generators
+    for bus, plants in links.groupby("bus0"):
+        minimum = (
+            p_min_pu[plants.index]
+            .clip(lower=0)
+            .mul(plants.p_nom, axis=1)
+            .mul(weights, axis=0)
+            .sum()
+            .sum()
+        )
+        potential = n.generators.loc[n.generators.bus == bus, "e_sum_max"].sum()
+        # Leave 0.1% of the fuel potential as numerical slack.
+        available = 0.999 * potential
+        if minimum <= available:
+            continue
+
+        factor = available / minimum
+        logger.warning(
+            f"Reducing biogas CHP and EOP minimum dispatch at {bus} from {minimum:.0f} "
+            f"to {available:.0f} MWh to fit the {potential:.0f} MWh fuel potential."
+        )
+        static = n.links.loc[plants.index, "p_min_pu"]
+        n.links.loc[plants.index, "p_min_pu"] = static.where(
+            static <= 0, static * factor
+        )
+        dynamic = n.links_t.p_min_pu.columns.intersection(plants.index)
+        if not dynamic.empty:
+            minimum_pu = n.links_t.p_min_pu.loc[:, dynamic]
+            n.links_t.p_min_pu.loc[:, dynamic] = minimum_pu.where(
+                minimum_pu <= 0, minimum_pu * factor
+            )
 
 
 def add_brownfield(
@@ -488,6 +531,7 @@ def main(
         h2_retrofit_capacity_per_ch4=params.sector["H2_retrofit_capacity_per_CH4"],
         capacity_threshold=params.existing_capacities["threshold_capacity"],
     )
+    adjust_biogas_must_run(n)
     update_transmission_limit(
         n, get(params.electricity["transmission_limit"], current_horizon)
     )

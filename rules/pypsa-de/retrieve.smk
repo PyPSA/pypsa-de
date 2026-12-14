@@ -70,20 +70,6 @@ if (ARIADNE_TEMPLATE := dataset_version("ariadne_template"))["source"] in [
             move(input[0], output[0])
 
 
-if (OPEN_MASTR := dataset_version("open_mastr"))["source"] in ["primary", "archive"]:
-
-    rule retrieve_open_mastr:
-        input:
-            storage(OPEN_MASTR["url"]),
-        output:
-            "data/mastr/bnetza_open_mastr_2023-08-08_B_biomass.csv",
-            "data/mastr/bnetza_open_mastr_2023-08-08_B_combustion.csv",
-        params:
-            "data/mastr",
-        run:
-            unpack_archive(input[0], params[0])
-
-
 if (EGON := dataset_version("egon"))["source"] in ["build"]:
 
     rule retrieve_egon_data:
