@@ -104,7 +104,7 @@ class ExistingCapacitiesConfig(ConfigModel):
         ge=0,
         le=1,
         exclude_if=lambda value: value == 0,
-        description="Minimum dispatch of existing biogas CHP as a fraction of fuel-input capacity, subject to available biogas potential.",
+        description="Minimum dispatch of existing biogas CHP and EOP as a fraction of fuel-input capacity, subject to available biogas potential.",
     )
     conventional_carriers: list[str] = Field(
         default_factory=lambda: ["lignite", "coal", "oil", "uranium"],

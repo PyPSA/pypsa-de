@@ -8,7 +8,9 @@ planning horizon.
 Conventional power plants from the powerplantmatching database and historic
 renewable capacities from IRENA statistics are binned into installation-year
 groups and added as non-extendable assets with build year and remaining
-lifetime, so that they retire over the planning horizons. Renewable
+lifetime, so that they retire over the planning horizons. Biomass and biogas
+power-only plants use CHP electrical parameters without a heat output. Biogas
+CHP and power-only plants share a fuel-limited minimum dispatch. Renewable
 capacities per country are distributed across generators in proportion to
 their technical potential, and a share of solar capacity can be assigned to
 rooftop PV. For heating, the existing capacities of heat pumps, resistive
@@ -216,7 +218,6 @@ def add_chps(
     chps: pd.DataFrame,
     capacity_threshold: float,
     spatial: SimpleNamespace,
-    min_part_load_biogas_chp: float,
 ) -> None:
     """Add prepared PPM CHP plants using technology-cost efficiencies."""
     chps = chps.assign(carrier=chps["Fueltype"].map(CHP_CARRIERS))
@@ -248,10 +249,6 @@ def add_chps(
     grouped_chps["efficiency_power"] = grouped_chps["cost_key"].map(costs["efficiency"])
     grouped_chps["efficiency_heat"] = grouped_chps["cost_key"].map(heat_efficiencies)
     grouped_chps["p_nom"] = grouped_chps["Capacity"] / grouped_chps["efficiency_power"]
-
-    biogas_p_nom = (
-        grouped_chps.query("carrier == 'biogas'").groupby("bus")["p_nom"].sum()
-    )
 
     for row in grouped_chps.itertuples(index=False):
         if row.p_nom <= capacity_threshold:
@@ -290,23 +287,23 @@ def add_chps(
         if row.carrier not in {"biogas", "solid biomass"}:
             link_params["bus3"] = "co2 atmosphere"
             link_params["efficiency3"] = costs.at[row.carrier, "CO2 intensity"]
-        if row.carrier == "biogas":
-            biogas_potential = n.generators.loc[
-                n.generators.carrier.str.contains("biogas", na=False)
-                & n.generators.bus.str.startswith(row.bus, na=False),
-                "e_sum_max",
-            ].sum()
-            # Leave 0.1% of the fuel potential as numerical slack.
-            link_params["p_min_pu"] = max(
-                0,
-                min(
-                    min_part_load_biogas_chp,
-                    0.999
-                    * biogas_potential
-                    / (biogas_p_nom[row.bus] * n.snapshot_weightings.generators.sum()),
-                ),
-            )
         add_link(n, row.bus, suffix, link_params)
+
+
+def set_biogas_must_run(n: pypsa.Network, min_part_load: float) -> None:
+    """Set a common minimum dispatch for biogas CHP and EOP within fuel limits."""
+    plants = n.links.loc[
+        n.links.carrier.isin(["biogas CHP", "biogas EOP"]) & n.links.p_nom.gt(0)
+    ]
+    for bus, group in plants.groupby("bus0"):
+        potential = n.generators.loc[n.generators.bus == bus, "e_sum_max"].sum()
+        # Leave 0.1% of the fuel potential as numerical slack.
+        limit = (
+            0.999
+            * potential
+            / (group.p_nom.sum() * n.snapshot_weightings.generators.sum())
+        )
+        n.links.loc[group.index, "p_min_pu"] = max(0, min(min_part_load, limit))
 
 
 def add_power_capacities_installed_before_baseyear(
@@ -346,7 +343,7 @@ def add_power_capacities_installed_before_baseyear(
     spatial: SimpleNamespace
         Container of spatial data
     min_part_load_biogas_chp : float
-        Minimum biogas CHP dispatch as a fraction of fuel-input capacity
+        Minimum biogas CHP and EOP dispatch as a fraction of fuel-input capacity
     solar_rooftop_ratio: float
         Ratio of solar capacity to assign to rooftop vs utility-scale (between 0 and 1)
     """
@@ -393,8 +390,10 @@ def add_power_capacities_installed_before_baseyear(
     }
     df_agg.loc[~is_chp, "Fueltype"] = df_agg.loc[~is_chp, "Fueltype"].map(rename_fuel)
 
-    # Biogas power-only plants use the electrical efficiency and lifetime of biogas CHP.
-    df_agg["cost_key"] = df_agg["Fueltype"].replace({"biogas": "biogas CHP"})
+    # Biomass power-only plants use the electrical parameters of their CHP counterparts.
+    df_agg["cost_key"] = df_agg["Fueltype"].replace(
+        {"biogas": "biogas CHP", "biomass": "central solid biomass CHP"}
+    )
     df_agg.loc[is_chp, "cost_key"] = df_agg.loc[is_chp, "Fueltype"].map(CHP_COST_KEYS)
     df_agg["is_chp"] = is_chp
 
@@ -450,10 +449,9 @@ def add_power_capacities_installed_before_baseyear(
 
     is_chp = df_agg["is_chp"].eq(True)
     is_pp = df_agg["Fueltype"].isin(PP_FUELS)
-    add_chps(
-        n, costs, df_agg[is_chp], capacity_threshold, spatial, min_part_load_biogas_chp
-    )
+    add_chps(n, costs, df_agg[is_chp], capacity_threshold, spatial)
     add_pp(n, costs, df_agg[~is_chp & is_pp], capacity_threshold, spatial)
+    set_biogas_must_run(n, min_part_load_biogas_chp)
     add_renewables(
         n,
         costs,
@@ -499,17 +497,15 @@ def add_pp(
 
         eff = costs.at[row.cost_key, "efficiency"]
         carrier = {
-            "biomass": "solid biomass PP",
-            "biogas": "biogas CHP",
+            "biomass": "solid biomass EOP",
+            "biogas": "biogas EOP",
         }.get(row.Fueltype, row.Fueltype)
         link_params = {
             "bus0": bus0,
             "bus1": row.bus,
-            "bus2": "co2 atmosphere",
             "carrier": carrier,
             "p_nom": row.Capacity / eff,
             "efficiency": eff,
-            "efficiency2": costs.at[fuel, "CO2 intensity"],
             # NB: VOM, fixed cost and investment are per MWel
             "marginal_cost": eff * costs.at[row.cost_key, "VOM"],
             "capital_cost": eff * costs.at[row.cost_key, "capital_cost"],
@@ -517,8 +513,12 @@ def add_pp(
             "build_year": row.grouping_year,
             "lifetime": row.lifetime,
         }
-        name = "biogas CHP" if row.Fueltype == "biogas" else carrier
-        add_link(n, row.bus, f" {name}-{row.grouping_year}", link_params)
+        if row.Fueltype in {"biomass", "biogas"}:
+            link_params["efficiency2"] = 0.0
+        else:
+            link_params["bus2"] = "co2 atmosphere"
+            link_params["efficiency2"] = costs.at[fuel, "CO2 intensity"]
+        add_link(n, row.bus, f" {carrier}-{row.grouping_year}", link_params)
 
 
 def add_renewables(

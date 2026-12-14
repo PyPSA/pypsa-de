@@ -626,8 +626,9 @@ def _get_capacities(n, region, cap_func, cap_string="Capacity|"):
     var[cap_string + "Electricity|Biomass|w/o CCS"] = capacities_electricity.reindex(
         [
             "urban central solid biomass CHP",
-            "solid biomass PP",
+            "solid biomass EOP",
             "biogas CHP",
+            "biogas EOP",
         ]
     ).sum()
 
@@ -638,7 +639,7 @@ def _get_capacities(n, region, cap_func, cap_string="Capacity|"):
     )
 
     var[cap_string + "Electricity|Biomass|Gases and Liquids"] = (
-        capacities_electricity.get("biogas CHP", 0)
+        capacities_electricity.reindex(["biogas CHP", "biogas EOP"]).sum()
     )
 
     var[cap_string + "Electricity|Biomass"] = (
@@ -1482,7 +1483,7 @@ def get_primary_energy(n, region):
     ].sum()
 
     var["Primary Energy|Biomass|Electricity"] = biomass_CHP_E_usage + biomass_usage.get(
-        "solid biomass PP", 0
+        "solid biomass EOP", 0
     )
     var["Primary Energy|Biomass|Heat"] = biomass_CHP_H_usage + biomass_usage.get(
         "urban central solid biomass boiler", 0
@@ -1656,8 +1657,9 @@ def get_secondary_energy(n, region, _industry_demand):
     var["Secondary Energy|Electricity|Biomass|w/o CCS"] = electricity_supply.reindex(
         [
             "urban central solid biomass CHP",
-            "solid biomass PP",
+            "solid biomass EOP",
             "biogas CHP",
+            "biogas EOP",
         ]
     ).sum()
     var["Secondary Energy|Electricity|Biomass|w/ CCS"] = electricity_supply.get(
@@ -1669,7 +1671,7 @@ def get_secondary_energy(n, region, _industry_demand):
         .sum()
     )
     var["Secondary Energy|Electricity|Biomass|Gaseous and Liquid"] = (
-        electricity_supply.get("biogas CHP", 0)
+        electricity_supply.reindex(["biogas CHP", "biogas EOP"]).sum()
     )
     var["Secondary Energy|Electricity|Biomass"] = (
         var["Secondary Energy|Electricity|Biomass|w/o CCS"]
@@ -2170,11 +2172,28 @@ def get_final_energy(
         axis=0,
     ).sum()
 
+    electricity = (
+        n.statistics.withdrawal(
+            bus_carrier="AC",
+            **kwargs,
+        )
+        .filter(like=region)
+        .groupby("carrier")
+        .sum()
+    )
+
     # !: Pypsa-eur does not strictly distinguish between energy and
     # non-energy use
 
-    var["Final Energy|Industry|Electricity"] = sum_load(
-        n, "industry electricity", region
+    industry_cc_electricity = electricity.reindex(
+        [
+            "gas for industry CC",
+            "solid biomass for industry CC",
+            "process emissions CC",
+        ]
+    ).sum()
+    var["Final Energy|Industry|Electricity"] = (
+        sum_load(n, "industry electricity", region) + industry_cc_electricity
     )
     # electricity is not used for non-energy purposes
     var["Final Energy|Industry excl Non-Energy Use|Electricity"] = var[
@@ -2671,18 +2690,6 @@ def get_final_energy(
     var["Final Energy|Carbon Dioxide Removal|Heat"] = decentral_heat_withdrawal.get(
         "DAC", 0
     ) + central_heat_withdrawal.get("DAC", 0)
-
-    electricity = (
-        n.statistics.withdrawal(
-            bus_carrier="AC",
-            **kwargs,
-        )
-        .filter(
-            like=region,
-        )
-        .groupby("carrier")
-        .sum()
-    )
 
     var["Final Energy|Carbon Dioxide Removal|Electricity"] = electricity.get("DAC", 0)
 

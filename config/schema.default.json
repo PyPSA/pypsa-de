@@ -2767,7 +2767,7 @@
         },
         "min_part_load_biogas_chp": {
           "default": 0.0,
-          "description": "Minimum dispatch of existing biogas CHP as a fraction of fuel-input capacity, subject to available biogas potential.",
+          "description": "Minimum dispatch of existing biogas CHP and EOP as a fraction of fuel-input capacity, subject to available biogas potential.",
           "maximum": 1,
           "minimum": 0,
           "type": "number"
@@ -13128,7 +13128,7 @@
         },
         "min_part_load_biogas_chp": {
           "default": 0.0,
-          "description": "Minimum dispatch of existing biogas CHP as a fraction of fuel-input capacity, subject to available biogas potential.",
+          "description": "Minimum dispatch of existing biogas CHP and EOP as a fraction of fuel-input capacity, subject to available biogas potential.",
           "maximum": 1,
           "minimum": 0,
           "type": "number"
