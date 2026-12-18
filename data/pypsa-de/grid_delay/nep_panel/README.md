@@ -1,6 +1,6 @@
 # NEP panel data for the grid-delay scenario weights
 
-Copy of the `nep_panel` outputs from [JulianGeis/nep-panel](https://github.com/JulianGeis/nep-panel) (private), v0.14.0, commit `cb62748`. Files are identical to that commit (copied from v0.13.0, unchanged data).
+Copy of the `nep_panel` outputs from [JulianGeis/nep-panel](https://github.com/JulianGeis/nep-panel) (private), v0.15.0, commit `1615fa8`. `panel.csv`, `lines.csv`, `delay_table.csv` and `cancellation.csv` are identical to that commit; the other files were regenerated from them with `notebooks/nep_panel_delay_explorer.ipynb`.
 Definitions: `nep_panel/docs/data.md`. Analysis: `nep_panel/reports/2026-11-04_probability_inputs/report.md`.
 
 | File | Written by | Content |
