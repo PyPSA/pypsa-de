@@ -2939,7 +2939,7 @@ if __name__ == "__main__":
             tech_colors=tech_colors,
             start_date="01-01 00:00:00",
             end_date="01-31 23:00:00",
-            savepath=f"{snakemake.output.elec_balances}/elec-Jan-DE-{year}.pdf",
+            savepath=f"{snakemake.output.elec_balances}/elec-Jan-DE-{year}-en.pdf",
             model_run=snakemake.wildcards.run,
             german_carriers=False,
             threshold=1e2,
