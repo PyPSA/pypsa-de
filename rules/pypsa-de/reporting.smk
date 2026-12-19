@@ -207,7 +207,7 @@ rule plot_ariadne_report:
     log:
         RESULTS + "logs/plot_ariadne_report.log",
     resources:
-        mem_mb=32000,
+        mem_mb=64000,
     params:
         planning_horizons=config_provider("scenario", "planning_horizons"),
         plotting=config_provider("plotting"),
