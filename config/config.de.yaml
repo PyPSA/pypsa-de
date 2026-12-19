@@ -4,7 +4,7 @@
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration.html#run
 run:
-  prefix: 20261117-NUTS2-365h-2028EXO-2031EXO-2034EXO-10-70-20
+  prefix: 20261219-NUTS2-365h-2028EXO-2031EXO-2034EXO-15-67-18
   name:
   - KN2045_Bal_v5
   # - KN2045_Bal_v5_no_abroad_capa_freeze
@@ -851,13 +851,13 @@ stochastic_grid_scenarios:
     #   - {BarConvTol: 1.0e-4}
   scope: de_and_interconnectors
   # !!! the SET of scenario names cannot be set per scenario atm (see doc/configuration.md#per_scenario_limits); their probabilities / CSV paths below ARE per-run
-  scenarios:
+  scenarios: # weights: notebooks/grid_delay_scenario_sets_nep_panel_optimal.csv, row 2035 / t_max + 1 / pinned / n=3 (NEP panel v0.15.0)
     2028_exogen:
-      probability: 0.1
+      probability: 0.15
     2031_exogen:
-      probability: 0.7
+      probability: 0.67
     2034_exogen:
-      probability: 0.2
+      probability: 0.18
     # Examples - uncomment and re-balance probabilities to sum to 1:
     # 2030_exogen:            # delay every branch built after 2030
     #   probability: 0.33
