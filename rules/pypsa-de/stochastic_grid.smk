@@ -11,11 +11,17 @@
 # any of its intermediate outputs) explicitly.
 
 import itertools
+import re
 
 from scripts._helpers import check_lt_st_relaxations, lt_replaces_st
 
 _sgs = config.get("stochastic_grid_scenarios", {})
 GRID_SCENARIO_NAMES = list(_sgs.get("scenarios", {}).keys())
+# Evaluation-only grids: solved and evaluated like a grid scenario (own portfolio
+# row and realized-grid column in the cost matrix, plots), but without a
+# probability - not part of the stochastic solve, the eev blend or the metrics.
+GRID_EVALUATE_ONLY = list(_sgs.get("evaluate_only") or [])
+GRID_EVAL_NAMES = GRID_SCENARIO_NAMES + GRID_EVALUATE_ONLY
 _PROJECT_REPORT = RESULTS + "transmission_project_audit/{report_resolution}/{report_start}_until_{report_end}/"
 
 
@@ -98,6 +104,16 @@ def _is_grid_ref(ref):
     )
 
 
+_overlap = set(GRID_EVALUATE_ONLY) & set(GRID_SCENARIO_NAMES)
+assert not _overlap, (
+    f"stochastic_grid_scenarios.evaluate_only {sorted(_overlap)} must not repeat a weighted scenario"
+)
+for _gs in GRID_EVALUATE_ONLY:
+    assert re.fullmatch(_GRID_REF_ONLY_PATTERN, str(_gs)), (
+        f"stochastic_grid_scenarios.evaluate_only: {_gs!r} is not a grid scenario name "
+        "'<year>_<kind>[_<carrier>][_<direction>]'"
+    )
+
 _FREEZE_SOURCE = _sgs.get("freeze_outside_de_capacities", False)
 assert (not _FREEZE_SOURCE) or _is_grid_ref(_FREEZE_SOURCE), (
     "stochastic_grid_scenarios.freeze_outside_de_capacities must be false, "
@@ -178,7 +194,7 @@ else:
     _GRID_COMPARISON_VARIANTS = ["LT"]
 
 GRID_SCENARIO_VALUES = (
-    GRID_SCENARIO_NAMES + ["eev"] + (["stochastic"] if _GRID_INCLUDE_STOCHASTIC else [])
+    GRID_EVAL_NAMES + ["eev"] + (["stochastic"] if _GRID_INCLUDE_STOCHASTIC else [])
 )
 
 # Investigation (target) year the grid analysis is built and solved for. The
@@ -218,7 +234,7 @@ _GRID_FIRST_HORIZON = (
 GRID_EXPORT_NETWORK_IDS_LT_TOPOLOGY = (
     []
     if _GRID_OPT_ONLY
-    else [f"topology-{gs}" for gs in GRID_SCENARIO_NAMES + ["eev"]]
+    else [f"topology-{gs}" for gs in GRID_EVAL_NAMES + ["eev"]]
     + (
         [f"topology-stochastic__{gs}" for gs in GRID_SCENARIO_NAMES]
         if _GRID_INCLUDE_STOCHASTIC
@@ -270,7 +286,7 @@ GRID_EXPORT_NETWORK_IDS_ST = (
     [
         f"portfolio-{p}_on-{gs}_st"
         for p in GRID_SCENARIO_VALUES
-        for gs in GRID_SCENARIO_NAMES
+        for gs in GRID_EVAL_NAMES
     ]
     if _GRID_INCLUDE_ST
     else []
@@ -614,7 +630,7 @@ def lt_replaces_st_cell(wildcards, portfolio, grid_scenario):
     cfg = config_provider(
         "stochastic_grid_scenarios", "diagonal_lt_fallback", default={"enable": False}
     )(wildcards)
-    diagonal = portfolio == grid_scenario and grid_scenario in GRID_SCENARIO_NAMES
+    diagonal = portfolio == grid_scenario and grid_scenario in GRID_EVAL_NAMES
     if not (cfg["enable"] and diagonal):
         return False
     cell = _cell_wildcards(wildcards, portfolio=portfolio, grid_scenario=grid_scenario)
@@ -637,7 +653,7 @@ def _st_network_ids(wildcards):
     return [
         f"topology-{gs}" if lt_replaces_st_cell(wildcards, p, gs) else f"portfolio-{p}_on-{gs}_st"
         for p in GRID_SCENARIO_VALUES
-        for gs in GRID_SCENARIO_NAMES
+        for gs in GRID_EVAL_NAMES
     ]
 
 
@@ -1092,13 +1108,13 @@ def get_evaluation_networks(wildcards):
             else _st_evaluation_path(wildcards, portfolio, grid_scenario)
         )
         for portfolio in GRID_SCENARIO_VALUES
-        for grid_scenario in GRID_SCENARIO_NAMES
+        for grid_scenario in GRID_EVAL_NAMES
     }
 
 
 def _lt_cells(wildcards):
     """[portfolio, grid] of each ST cell that reads its LT network."""
-    return [[gs, gs] for gs in GRID_SCENARIO_NAMES if lt_replaces_st_cell(wildcards, gs, gs)]
+    return [[gs, gs] for gs in GRID_EVAL_NAMES if lt_replaces_st_cell(wildcards, gs, gs)]
 
 
 def _grid_network_id_targets(template):
@@ -1187,6 +1203,7 @@ rule compute_stochastic_metrics:
     params:
         grid_scenario_names=GRID_SCENARIO_NAMES,
         grid_scenario_values=GRID_SCENARIO_VALUES,
+        evaluate_only=GRID_EVALUATE_ONLY,
         scenarios=config_provider("stochastic_grid_scenarios", "scenarios"),
         freeze_outside_de_capacities=config_provider(
             "stochastic_grid_scenarios", "freeze_outside_de_capacities", default=False

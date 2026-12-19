@@ -136,6 +136,7 @@ are tagged `# !!! cannot be set per scenario atm` in the config files:
 - `stochastic_grid_scenarios.solve_endogenous_optimal` - whether the `optimal` reference is built
 - `stochastic_grid_scenarios.scenarios` - the *set* of grid-scenario names (their
   probabilities and CSV paths may still be overridden per scenario)
+- `stochastic_grid_scenarios.evaluate_only` - the evaluation-only grid scenarios
 
 All other settings can be overridden per scenario. In rule code, read any
 scenario-overridable value with `config_provider`, never a plain `config[...]`

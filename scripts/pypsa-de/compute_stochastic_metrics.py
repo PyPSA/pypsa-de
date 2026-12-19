@@ -20,6 +20,10 @@ here):
 - EVPI = SP - WS   (value of perfect information about the grid)
 - ECIU = EEV - SP  (value of stochastic planning over naive EV planning)
 
+Grids in `stochastic_grid_scenarios.evaluate_only` add a column (every portfolio
+re-dispatched on that grid) and a row (the portfolio planned for it), but have
+no probability: they are not in `expected`, WS, SP, EEV, EVPI or ECIU.
+
 WS, SP and EEV all read from the one objective-basis cost matrix - portfolio
 capex (new investment, counted once) plus dispatch opex (`n.objective` of the
 re-dispatch). They therefore share a basis and EVPI/ECIU are differences on equal
@@ -239,6 +243,15 @@ def build_capacities_table(
     ).fillna(0)
 
 
+def expected_cost(cost_matrix: pd.DataFrame, probabilities: dict[str, float]) -> pd.Series:
+    """Probability-weighted sum over the weighted grid columns.
+
+    Evaluation-only grids (`stochastic_grid_scenarios.evaluate_only`) have no
+    probability, so their columns are shown but carry no weight.
+    """
+    return sum(p * cost_matrix[s] for s, p in probabilities.items())
+
+
 def build_cost_matrix(
     topologies: dict[str, pypsa.Network],
     evaluations: dict[tuple[str, str], pypsa.Network],
@@ -261,9 +274,7 @@ def build_cost_matrix(
             row[grid_scenario] = capex + dispatch_opex(evaluations[(portfolio, grid_scenario)])
         rows[portfolio] = row
     cost_matrix = pd.DataFrame(rows).T
-    cost_matrix["expected"] = sum(
-        probabilities[s] * cost_matrix[s] for s in grid_scenario_names
-    )
+    cost_matrix["expected"] = expected_cost(cost_matrix, probabilities)
     return cost_matrix
 
 
@@ -582,9 +593,7 @@ def build_eval_cost_matrix(
         for portfolio in portfolios
     }
     cost_matrix = pd.DataFrame(rows).T
-    cost_matrix["expected"] = sum(
-        probabilities[s] * cost_matrix[s] for s in grid_scenario_names
-    )
+    cost_matrix["expected"] = expected_cost(cost_matrix, probabilities)
     return cost_matrix
 
 
@@ -700,15 +709,25 @@ def plot_metrics(metrics: pd.Series, path: str, title: str, note: str) -> None:
     plt.close(fig)
 
 
-def plot_cost_matrix(cost_matrix: pd.DataFrame, path: str, title: str, note: str) -> None:
-    """Heatmap of total cost [bn EUR]: rows = portfolios, columns = realized grid."""
+def plot_cost_matrix(
+    cost_matrix: pd.DataFrame,
+    path: str,
+    title: str,
+    note: str,
+    evaluate_only: list[str] = (),
+) -> None:
+    """Heatmap of total cost [bn EUR]: rows = portfolios, columns = realized grid.
+
+    Columns in `evaluate_only` are labelled as such: they carry no weight in `expected`.
+    """
     data = cost_matrix / 1e9
+    labels = [f"{c}\n(eval only)" if c in evaluate_only else c for c in data.columns]
     fig, ax = plt.subplots(
         figsize=(1.8 + 1.1 * data.shape[1], 1.5 + 0.55 * data.shape[0]),
         layout="constrained",
     )
     im = ax.imshow(data.values, cmap="viridis", aspect="auto")
-    ax.set_xticks(range(data.shape[1]), labels=data.columns, rotation=45, ha="right")
+    ax.set_xticks(range(data.shape[1]), labels=labels, rotation=45, ha="right")
     ax.set_yticks(range(data.shape[0]), labels=data.index)
     ax.set_xlabel("realized grid")
     ax.set_ylabel("portfolio")
@@ -768,6 +787,8 @@ if __name__ == "__main__":
 
     grid_scenario_names = snakemake.params.grid_scenario_names
     grid_scenario_values = snakemake.params.grid_scenario_values
+    evaluate_only = snakemake.params.evaluate_only
+    columns = grid_scenario_names + evaluate_only
     probabilities = {
         name: cfg["probability"] for name, cfg in snakemake.params.scenarios.items()
     }
@@ -822,25 +843,25 @@ if __name__ == "__main__":
     plot_capacities(capacities, snakemake.output.capacities_png, title)
 
     cost_matrix = build_cost_matrix(
-        topologies, evaluations, grid_scenario_names, probabilities, extra_capex
+        topologies, evaluations, columns, probabilities, extra_capex
     )
     cost_matrix.to_csv(snakemake.output.cost_matrix)
-    plot_cost_matrix(cost_matrix, snakemake.output.cost_matrix_png, title, note)
+    plot_cost_matrix(cost_matrix, snakemake.output.cost_matrix_png, title, note, evaluate_only)
 
     shedding = shedding_table(evaluations, lt_cells)
     shedding.to_csv(snakemake.output.shedding)
     logger.info(f"ST load shedding and CO2 slack per cell:\n{shedding}")
-    lt_st = lt_st_table(topologies, evaluations, grid_scenario_names, probabilities, lt_cells)
+    lt_st = lt_st_table(topologies, evaluations, columns, probabilities, lt_cells)
     lt_st.to_csv(snakemake.output.lt_st_consistency)
     in_meur = {c: lt_st[c] / 1e6 for c in ["lt_opex", "st_opex", "delta", "shed_cost", "gain_bound"]}
     logger.info(f"LT vs ST opex on the LT grid (costs in M EUR):\n{lt_st.assign(**in_meur).round(3)}")
     assert_lt_st_consistency(lt_st)
-    wait_and_see = wait_and_see_table(cost_matrix, grid_scenario_names)
+    wait_and_see = wait_and_see_table(cost_matrix, columns)
     wait_and_see.to_csv(snakemake.output.wait_and_see)
     logger.info(f"Wait-and-see check per column:\n{wait_and_see}")
     # Two cells, each off by up to the largest gap.
     rtol = max(WAIT_AND_SEE_RTOL, 2 * gaps.relative_gap.astype(float).max())
-    assert_wait_and_see_optimality(cost_matrix, grid_scenario_names, rtol)
+    assert_wait_and_see_optimality(cost_matrix, columns, rtol)
 
     metrics = compute_metrics(cost_matrix, grid_scenario_names, probabilities)
     metrics.to_csv(snakemake.output.metrics)
@@ -850,21 +871,21 @@ if __name__ == "__main__":
     # Whole-network total cost on the statistics basis (incl. existing-capacity
     # capex and the grid), complementing the objective-basis matrix above.
     cost_matrix_total = build_eval_cost_matrix(
-        evaluations, grid_scenario_names, portfolios, probabilities, total_cost_stats
+        evaluations, columns, portfolios, probabilities, total_cost_stats
     )
     cost_matrix_total.to_csv(snakemake.output.cost_matrix_total)
     plot_cost_matrix(
-        cost_matrix_total, snakemake.output.cost_matrix_total_png, f"{title} (total incl. existing capex)", note
+        cost_matrix_total, snakemake.output.cost_matrix_total_png, f"{title} (total incl. existing capex)", note, evaluate_only
     )
 
     # Outside-DE, on the same per-country get_tsc accounting as the DE cost.
     cost_matrix_outside_de = build_eval_cost_matrix(
-        evaluations, grid_scenario_names, portfolios, probabilities,
+        evaluations, columns, portfolios, probabilities,
         outside_de_non_trade_cost,
     )
     cost_matrix_outside_de.to_csv(snakemake.output.cost_matrix_outside_de)
     plot_cost_matrix(
-        cost_matrix_outside_de, snakemake.output.cost_matrix_outside_de_png, f"{title} (outside DE)", note
+        cost_matrix_outside_de, snakemake.output.cost_matrix_outside_de_png, f"{title} (outside DE)", note, evaluate_only
     )
 
     # Germany only
@@ -873,10 +894,12 @@ if __name__ == "__main__":
     plot_capacities(capacities_de, snakemake.output.capacities_de_png, f"{title} (DE)")
 
     cost_matrix_de = build_cost_matrix_de(
-        evaluations, grid_scenario_names, portfolios, probabilities
+        evaluations, columns, portfolios, probabilities
     )
     cost_matrix_de.to_csv(snakemake.output.cost_matrix_de)
-    plot_cost_matrix(cost_matrix_de, snakemake.output.cost_matrix_de_png, f"{title} (DE)", note)
+    plot_cost_matrix(
+        cost_matrix_de, snakemake.output.cost_matrix_de_png, f"{title} (DE)", note, evaluate_only
+    )
 
     metrics_de = compute_metrics(cost_matrix_de, grid_scenario_names, probabilities)
     metrics_de.to_csv(snakemake.output.metrics_de)
@@ -887,10 +910,10 @@ if __name__ == "__main__":
     # excludes it). Uses the ST evaluation networks, i.e. each column's grid is
     # that scenario's realized single-grid topology.
     cost_matrix_de_grid = build_eval_cost_matrix(
-        evaluations, grid_scenario_names, portfolios, probabilities,
+        evaluations, columns, portfolios, probabilities,
         de_total_cost_with_grid,
     )
     cost_matrix_de_grid.to_csv(snakemake.output.cost_matrix_de_grid)
     plot_cost_matrix(
-        cost_matrix_de_grid, snakemake.output.cost_matrix_de_grid_png, f"{title} (DE incl. grid)", note
+        cost_matrix_de_grid, snakemake.output.cost_matrix_de_grid_png, f"{title} (DE incl. grid)", note, evaluate_only
     )

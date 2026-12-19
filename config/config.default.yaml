@@ -509,6 +509,7 @@ stochastic_grid_scenarios:
     allow_load_shedding_mismatch: false # LT and ST must shed load alike (load_shedding: lt_st), else error at DAG build; true waives the check
     allow_co2_slack_mismatch: false # LT and ST must configure co2_cap_slack alike, else error at DAG build; true waives the check
   stochastic_solving: {} # partial `solving:` block deep-merged into solving for the "stochastic" solve only (free-form; e.g. solver_options.<name>.* or options.*) - lets you give the stochastic run its own solver settings without any code change
+  evaluate_only: [] # !!! cannot be set per scenario atm (see doc/configuration.md#per_scenario_limits); grid scenario names (e.g. [2035_exogen]) solved and evaluated like `scenarios` (own portfolio row + realized-grid column in the cost matrices, comparison plots) but without a probability: not in the stochastic solve, the eev blend, `expected` or WS/SP/EEV/EVPI/ECIU
   scenarios: {} # !!! the SET of names cannot be set per scenario atm (see doc/configuration.md#per_scenario_limits); name -> {probability, links (csv path, optional), lines (csv path, optional)} - probabilities / paths ARE per-run
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration.html#transformers

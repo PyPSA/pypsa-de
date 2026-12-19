@@ -60,6 +60,19 @@
 
 **Features (stochastic grid)**
 
+* `stochastic_grid_scenarios.evaluate_only` (default `[]`) lists grid
+  scenarios that are evaluated but not weighted, e.g. `[2035_exogen]` next to
+  a probability set that gives 2035 almost no mass. Each gets its own LT
+  portfolio (`topology-<g>`), and every portfolio is re-dispatched on its grid
+  (`portfolio-<p>_on-<g>_st`). So the cost matrices gain a row and a column,
+  and the ST comparison and system plots include it. It has no probability:
+  the stochastic solve, the `eev` blend, the `expected` column and
+  WS/SP/EEV/EVPI/ECIU ignore it. A probability of 0 in `scenarios` is no
+  substitute: the stochastic solve would still have to dispatch the
+  scenario's grid feasibly, which changes the stochastic portfolio. The
+  cost-matrix plots label the column `(eval only)`. The set of names cannot be
+  set per scenario. See `compute_stochastic_metrics`.
+
 * `stochastic_grid_scenarios.diagonal_lt_fallback` (default off) lets a
   diagonal ST cell (portfolio `g` on grid `g`) read the LT network
   `topology-g` when its ST solve failed with every `solve_fallback` tier.

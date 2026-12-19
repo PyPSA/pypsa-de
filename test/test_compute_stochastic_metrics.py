@@ -365,3 +365,21 @@ def test_solver_gap_table_judges_lt_cell_by_lt_standard():
     evaluations = {LT_CELL: SimpleNamespace(meta={"relative_gap": 2e-3})}
     table = csm.solver_gap_table({}, evaluations, GAP_CHECK, {LT_CELL})
     assert table.loc[("ST", "a", "a")].tolist() == [2e-3, "rough", "LT"]
+
+
+def test_eval_only_column_not_in_expected():
+    """An evaluation-only grid (no probability) gets a column but no weight in `expected`."""
+    costs = {"a": 10.0, "b": 20.0, "x": 1000.0}
+    evaluations = {("p", s): SimpleNamespace(objective=c) for s, c in costs.items()}
+    m = csm.build_eval_cost_matrix(
+        evaluations, list(costs), ["p"], {"a": 0.25, "b": 0.75}, lambda n: n.objective
+    )
+    assert m.loc["p"].tolist() == [10.0, 20.0, 1000.0, 17.5]
+
+
+def test_cost_matrix_eval_only_column_not_in_expected():
+    topologies = {"a": _lt(), "x": _lt()}
+    evaluations = {(p, s): _st(None) for p in topologies for s in topologies}
+    m = csm.build_cost_matrix(topologies, evaluations, ["a", "x"], {"a": 1.0})
+    assert m.columns.tolist() == ["a", "x", "expected"]
+    pd.testing.assert_series_equal(m["expected"], m["a"], check_names=False)
